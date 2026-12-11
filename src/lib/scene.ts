@@ -98,6 +98,7 @@ export class BrewScene {
   camera: THREE.PerspectiveCamera;
   controls: OrbitControls;
   clock = new THREE.Timer();
+  ready: Promise<void>;
 
   private dripper = new THREE.Group();
   private filter!: THREE.Mesh;
@@ -140,7 +141,7 @@ export class BrewScene {
   };
   private stage: Stage = 'intro';
   private pourAngle = 0;
-  private dpr = Math.min(window.devicePixelRatio, 2);
+  private dpr = Math.min(window.devicePixelRatio, 1.5);
 
   constructor(private canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
@@ -151,10 +152,6 @@ export class BrewScene {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.localClippingEnabled = true;
-
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.75;
 
     this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
     this.camera.position.set(34, 30, 46);
@@ -167,18 +164,42 @@ export class BrewScene {
     this.controls.maxDistance = 80;
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
-    this.buildLights();
-    this.buildTable();
-    this.buildScale();
-    this.buildServer();
-    this.buildDripper();
-    this.buildKettle();
-    this.buildFlows();
-    this.buildSpoon();
-    this.buildParticles();
-
     this.resize();
     window.addEventListener('resize', () => this.resize());
+    this.ready = this.init();
+  }
+
+  /**
+   * Costruisce la scena a pezzi, restituendo il controllo al browser tra un pezzo e l'altro:
+   * niente task lunghi che bloccano tocchi e scroll mentre il 3D si carica.
+   */
+  private async init() {
+    const yieldToMain = () => new Promise<void>((r) => {
+      const sch = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+      if (sch?.yield) void sch.yield().then(r);
+      else setTimeout(r, 0);
+    });
+    const steps: (() => void)[] = [
+      () => {
+        const pmrem = new THREE.PMREMGenerator(this.renderer);
+        this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+        this.scene.environmentIntensity = 0.75;
+        pmrem.dispose();
+      },
+      () => { this.buildLights(); this.buildTable(); },
+      () => this.buildScale(),
+      () => this.buildServer(),
+      () => this.buildDripper(),
+      () => this.buildKettle(),
+      () => { this.buildFlows(); this.buildSpoon(); this.buildParticles(); },
+    ];
+    for (const step of steps) {
+      step();
+      await yieldToMain();
+    }
+    // compila gli shader in parallelo (KHR_parallel_shader_compile) prima del primo frame
+    await this.renderer.compileAsync(this.scene, this.camera).catch(() => undefined);
+    await yieldToMain();
     this.renderer.setAnimationLoop(() => this.tick());
   }
 
@@ -189,7 +210,7 @@ export class BrewScene {
     const key = new THREE.DirectionalLight(0xffe2c0, 2.6);
     key.position.set(18, 40, 22);
     key.castShadow = true;
-    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.mapSize.set(1024, 1024);
     key.shadow.camera.left = -30;
     key.shadow.camera.right = 30;
     key.shadow.camera.top = 30;
@@ -252,8 +273,9 @@ export class BrewScene {
     const glass = new THREE.Mesh(
       new THREE.LatheGeometry(pts, 96),
       new THREE.MeshPhysicalMaterial({
-        color: 0xffffff, roughness: 0.04, metalness: 0, transmission: 1, thickness: 0.4, ior: 1.5,
-        transparent: true, opacity: 1, envMapIntensity: 1.2, specularIntensity: 1,
+        // vetro senza transmission (niente render pass extra su mobile): trasparenza + riflessi
+        color: 0xffffff, roughness: 0.04, metalness: 0, ior: 1.5, clearcoat: 1, depthWrite: false,
+        transparent: true, opacity: 0.22, envMapIntensity: 2, specularIntensity: 1,
       }),
     );
     glass.castShadow = true;
@@ -270,8 +292,7 @@ export class BrewScene {
     const liq: THREE.Vector2[] = [new THREE.Vector2(0, 0.26)];
     SERVER_PROFILE.forEach(([y, rr]) => liq.push(new THREE.Vector2(rr - 0.2, Math.max(0.26, y))));
     this.serverLiquidMat = new THREE.MeshPhysicalMaterial({
-      color: 0x4a1f08, roughness: 0.08, transmission: 0.35, thickness: 4, ior: 1.34,
-      attenuationColor: new THREE.Color(0x5a2408), attenuationDistance: 1.4,
+      color: 0x4a1f08, roughness: 0.08, ior: 1.34, transparent: true, opacity: 0.92,
       clippingPlanes: [this.clipPlane], side: THREE.DoubleSide,
     });
     this.serverLiquid = new THREE.Mesh(new THREE.LatheGeometry(liq, 72), this.serverLiquidMat);
@@ -309,7 +330,7 @@ export class BrewScene {
 
     const slurryGeo = bedGeo.clone();
     this.slurryMat = new THREE.MeshPhysicalMaterial({
-      color: 0x6b3a18, roughness: 0.12, transmission: 0.25, thickness: 2, transparent: true, opacity: 0.94,
+      color: 0x6b3a18, roughness: 0.12, transparent: true, opacity: 0.94,
       clearcoat: 1, clearcoatRoughness: 0.1, map: noiseTexture(256, '#7a4a24', ['#a8743f', '#5b3216', '#c4925a'], 900, 3),
     });
     this.slurry = new THREE.Mesh(slurryGeo, this.slurryMat);
@@ -641,8 +662,7 @@ export class BrewScene {
       // colore: dall'acqua (risciacquo) al caffè
       const coffeeness = Math.min(1, s.bed * 8);
       this.serverLiquidMat.color.setHex(0xbcd2dc).lerp(new THREE.Color(0x4a1f08), coffeeness);
-      this.serverLiquidMat.attenuationColor.setHex(0xd8ecf2).lerp(new THREE.Color(0x5a2408), coffeeness);
-      this.serverLiquidMat.transmission = 1 - coffeeness * 0.65;
+      this.serverLiquidMat.opacity = 0.35 + coffeeness * 0.57;
       (this.serverLiquidTop.material as THREE.MeshPhysicalMaterial).color.setHex(0xcfe2ea).lerp(new THREE.Color(0x3a1606), coffeeness);
     }
 

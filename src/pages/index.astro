@@ -6,7 +6,7 @@ import '../styles/app.css';
   <head>
     <meta charset="utf-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="theme-color" content="#1E1510" />
@@ -25,12 +25,12 @@ import '../styles/app.css';
     <div class="vignette" aria-hidden="true"></div>
 
     <header class="topbar">
-      <button class="brand" data-go="intro" aria-label="Torna all'inizio">
+      <button class="brand" data-go="intro" aria-label="Fioritura, torna all'inizio">
         <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M4 7h24l-9 15h-6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M11 25h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         <span>Fioritura</span>
       </button>
       <div class="toggles">
-        <button id="t-sound" class="chip on" aria-pressed="true" title="Suoni">♪</button>
+        <button id="t-sound" class="chip on" aria-pressed="true" aria-label="Suoni" title="Suoni">♪</button>
         <button id="t-voice" class="chip" aria-pressed="false" title="Guida vocale">Voce</button>
       </div>
       <nav class="steps" id="steps" aria-label="Passaggi"></nav>

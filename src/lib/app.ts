@@ -1,5 +1,6 @@
 import { animate, createTimeline, stagger, splitText } from 'animejs';
-import { BrewScene, type Stage } from './scene';
+import type { BrewScene } from './scene';
+import { bedFractionFor, lazyScene } from './lazy-scene';
 import {
   buildRecipe, currentPourIndex, diagnose, fmtTime, isPouring, METHODS, targetAt,
   type Recipe, type RecipeOptions, type Taste,
@@ -26,7 +27,7 @@ const doneTasks = new Set<Task>();
 let wakeLock: { release(): Promise<void> } | null = null;
 
 export function initApp() {
-  scene = new BrewScene($<HTMLCanvasElement>('#scene'));
+  scene = lazyScene($<HTMLCanvasElement>('#scene'));
   buildStepsNav();
   bindSetup();
   bindNav();
@@ -248,7 +249,7 @@ async function runTask(t: Task) {
     if (scene.state.filterIn < 1) { await scene.placeFilter(); scene.state.filterWet = 1; }
     const o = { g: 0 };
     animate(o, { g: recipe.coffee, duration: 3000, delay: 400, ease: 'outCubic', onUpdate: () => scene.setDisplay(o.g) });
-    await scene.addGrounds(BrewScene.bedFractionFor(recipe.coffee));
+    await scene.addGrounds(bedFractionFor(recipe.coffee));
     await wait(500);
     scene.setDisplay(0, 'TARE');
     scene.pulseScale();
@@ -358,7 +359,7 @@ function resetBrew() {
   if (scene.state.bed < 0.01) {
     void scene.placeFilter();
     scene.state.filterWet = 1;
-    animate(scene.state, { bed: BrewScene.bedFractionFor(recipe.coffee), duration: 1200, ease: 'outCubic' });
+    animate(scene.state, { bed: bedFractionFor(recipe.coffee), duration: 1200, ease: 'outCubic' });
   }
   animate(scene.state, { slurryMl: 0, serverMl: 0, duration: 600 });
 }
