@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "caffe",
+  "compatibility_date": "2026-12-01",
+  // sito statico: solo asset, nessun Worker script
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  },
+  "routes": [{ "pattern": "caffe.hackpiro.dev", "custom_domain": true }],
+  "workers_dev": false
+}
