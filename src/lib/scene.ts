@@ -1,0 +1,762 @@
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { createV60, V60_DIMS, type V60Model } from './models/v60';
+import { createScale, SCALE_TOP, type ScaleModel } from './models/scale';
+import { createKettle, type KettleModel } from './models/kettle';
+import { animate, createTimeline } from 'animejs';
+import 'animejs/adapters/three';
+
+export type Stage = 'intro' | 'setup' | 'heat' | 'grind' | 'rinse' | 'dose' | 'brew' | 'done';
+
+// ——— Geometria di riferimento (unità ≈ cm) ———
+const SERVER_H = 9.6;
+const KETTLE_BASE = { x: 21, z: -5 };
+const DRIPPER_BASE = SCALE_TOP + SERVER_H + 0.1; // y del piatto del dripper
+const CONE_Y0 = DRIPPER_BASE + V60_DIMS.coneY0; // punta interna del cono
+const CONE_Y1 = DRIPPER_BASE + V60_DIMS.coneY1; // bordo superiore interno
+const CONE_R0 = V60_DIMS.coneR0;
+const CONE_R1 = V60_DIMS.coneR1;
+const coneR = (y: number) => CONE_R0 + ((y - CONE_Y0) * (CONE_R1 - CONE_R0)) / (CONE_Y1 - CONE_Y0);
+// cono "ideale" del filtro, con apice reale (estrapolato) per scalare il letto di caffè
+const FILTER_APEX_Y = CONE_Y0 - (CONE_R0 * (CONE_Y1 - CONE_Y0)) / (CONE_R1 - CONE_R0) + 0.25;
+const FILTER_H = CONE_Y1 - FILTER_APEX_Y;
+const FILTER_R = CONE_R1 - 0.12;
+const CONE_VOL = (Math.PI * FILTER_R * FILTER_R * FILTER_H) / 3; // "ml"
+
+// profilo interno del server (raggio in funzione di y locale)
+const SERVER_PROFILE: [number, number][] = [
+  [0.0, 3.7], [0.4, 4.3], [1.5, 4.9], [3.5, 5.2], [5.5, 5.0], [7.5, 4.4], [9.0, 4.1], [9.6, 4.15],
+];
+function serverR(y: number): number {
+  const p = SERVER_PROFILE;
+  if (y <= p[0][0]) return p[0][1];
+  for (let i = 1; i < p.length; i++) {
+    if (y <= p[i][0]) {
+      const k = (y - p[i - 1][0]) / (p[i][0] - p[i - 1][0]);
+      return p[i - 1][1] + (p[i][1] - p[i - 1][1]) * k;
+    }
+  }
+  return p[p.length - 1][1];
+}
+// volume interno del server fino a quota h (integrazione numerica) → ml
+const SERVER_VOL_TABLE: number[] = [];
+{
+  let v = 0;
+  const dy = 0.05;
+  for (let y = 0; y <= SERVER_H; y += dy) {
+    SERVER_VOL_TABLE.push(v);
+    const rr = serverR(y) - 0.25;
+    v += Math.PI * rr * rr * dy;
+  }
+}
+function serverLevelFor(ml: number): number {
+  const t = SERVER_VOL_TABLE;
+  // il server reale è più capiente: scala così 300 ml ≈ 45% dell'altezza
+  const v = ml * 1.6;
+  for (let i = 1; i < t.length; i++) if (t[i] >= v) return i * 0.05;
+  return SERVER_H - 0.3;
+}
+
+function noiseTexture(size: number, base: string, dots: string[], count: number, rMax: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  const g = c.getContext('2d')!;
+  g.fillStyle = base;
+  g.fillRect(0, 0, size, size);
+  for (let i = 0; i < count; i++) {
+    g.fillStyle = dots[(Math.random() * dots.length) | 0];
+    g.globalAlpha = 0.35 + Math.random() * 0.65;
+    g.beginPath();
+    g.arc(Math.random() * size, Math.random() * size, 0.4 + Math.random() * rMax, 0, Math.PI * 2);
+    g.fill();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function softDot(): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const grd = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grd.addColorStop(0, 'rgba(255,255,255,0.55)');
+  grd.addColorStop(0.4, 'rgba(255,255,255,0.18)');
+  grd.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grd;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+interface Particle { m: THREE.Matrix4; p: THREE.Vector3; v: THREE.Vector3; alive: boolean; s: number; }
+
+export class BrewScene {
+  renderer: THREE.WebGLRenderer;
+  scene = new THREE.Scene();
+  camera: THREE.PerspectiveCamera;
+  controls: OrbitControls;
+  clock = new THREE.Timer();
+
+  private dripper = new THREE.Group();
+  private filter!: THREE.Mesh;
+  private v60!: V60Model;
+  private scaleM!: ScaleModel;
+  private kettleM!: KettleModel;
+  private bed!: THREE.Mesh;
+  private slurry!: THREE.Mesh;
+  private slurryMat!: THREE.MeshPhysicalMaterial;
+  private serverLiquid!: THREE.Mesh;
+  private serverLiquidTop!: THREE.Mesh;
+  private serverLiquidMat!: THREE.MeshPhysicalMaterial;
+  private clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
+  private kettle = new THREE.Group(); // pivot = punta del beccuccio
+  private stream!: THREE.Mesh;
+  private streamMat!: THREE.ShaderMaterial;
+  private drip!: THREE.Mesh;
+  private dripMat!: THREE.MeshBasicMaterial;
+  private splash!: THREE.Mesh;
+  private spoon = new THREE.Group();
+  private steam: THREE.Sprite[] = [];
+  private grounds!: THREE.InstancedMesh;
+  private groundParticles: Particle[] = [];
+  private bubbles!: THREE.InstancedMesh;
+
+  // stato animabile (anime.js anima questi numeri)
+  state = {
+    bed: 0.0001, // frazione volume caffè
+    slurryMl: 0, // acqua nel cono
+    serverMl: 0,
+    filterWet: 0,
+    filterIn: 0,
+    pourAmount: 0, // 0..1 intensità del getto
+    dripAmount: 0,
+    steamKettle: 0,
+    steamServer: 0,
+    swirl: 0,
+    bloom: 0,
+    orbit: 1,
+  };
+  private stage: Stage = 'intro';
+  private pourAngle = 0;
+  private dpr = Math.min(window.devicePixelRatio, 2);
+
+  constructor(private canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(this.dpr);
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.05;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.localClippingEnabled = true;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    this.scene.environmentIntensity = 0.75;
+
+    this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
+    this.camera.position.set(34, 30, 46);
+    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls.target.set(0, 11, 0);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.06;
+    this.controls.enablePan = false;
+    this.controls.minDistance = 18;
+    this.controls.maxDistance = 80;
+    this.controls.maxPolarAngle = Math.PI * 0.49;
+
+    this.buildLights();
+    this.buildTable();
+    this.buildScale();
+    this.buildServer();
+    this.buildDripper();
+    this.buildKettle();
+    this.buildFlows();
+    this.buildSpoon();
+    this.buildParticles();
+
+    this.resize();
+    window.addEventListener('resize', () => this.resize());
+    this.renderer.setAnimationLoop(() => this.tick());
+  }
+
+  // ————————————————————————— build —————————————————————————
+  private buildLights() {
+    const hemi = new THREE.HemisphereLight(0xfff1df, 0x2a1c14, 0.5);
+    this.scene.add(hemi);
+    const key = new THREE.DirectionalLight(0xffe2c0, 2.6);
+    key.position.set(18, 40, 22);
+    key.castShadow = true;
+    key.shadow.mapSize.set(2048, 2048);
+    key.shadow.camera.left = -30;
+    key.shadow.camera.right = 30;
+    key.shadow.camera.top = 30;
+    key.shadow.camera.bottom = -30;
+    key.shadow.bias = -0.0004;
+    key.shadow.normalBias = 0.04;
+    key.shadow.radius = 6;
+    this.scene.add(key);
+    const rim = new THREE.DirectionalLight(0xc98a5a, 1.4);
+    rim.position.set(-30, 18, -24);
+    this.scene.add(rim);
+  }
+
+  private buildTable() {
+    const wood = noiseTexture(512, '#3a281d', ['#2c1d14', '#46301f', '#33241a'], 2200, 1.4);
+    wood.repeat.set(3, 3);
+    const table = new THREE.Mesh(
+      new THREE.CircleGeometry(70, 96),
+      new THREE.MeshStandardMaterial({ map: wood, roughness: 0.75, metalness: 0, color: 0x9a8a80 }),
+    );
+    table.rotation.x = -Math.PI / 2;
+    table.receiveShadow = true;
+    this.scene.add(table);
+    // vignetta morbida sul tavolo
+    const fog = new THREE.Fog(0x120d0a, 70, 160);
+    this.scene.fog = fog;
+  }
+
+  private buildScale() {
+    this.scaleM = createScale();
+    this.scaleM.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    this.scaleM.setActive(true);
+    this.scene.add(this.scaleM.group);
+  }
+
+  setDisplay(grams: number, time = '', label = 'g') {
+    this.scaleM.setDisplay(grams, time, label);
+  }
+
+  /** il display della base del bollitore sale fino alla temperatura target */
+  heatTo(c: number) {
+    const o = { c: 22 };
+    animate(o, { c, duration: 3500, ease: 'outCubic', onUpdate: () => this.kettleM.setTemperature(o.c) });
+  }
+
+  pressScale(b: 'tare' | 'timer') {
+    this.scaleM.press(b);
+  }
+
+  private buildServer() {
+    const g = new THREE.Group();
+    g.position.y = SCALE_TOP;
+    // vetro: profilo esterno + bordo + interno
+    const pts: THREE.Vector2[] = [];
+    pts.push(new THREE.Vector2(0, 0));
+    SERVER_PROFILE.forEach(([y, rr]) => pts.push(new THREE.Vector2(rr + 0.12, y)));
+    pts.push(new THREE.Vector2(SERVER_PROFILE[SERVER_PROFILE.length - 1][1] - 0.05, SERVER_H + 0.05));
+    [...SERVER_PROFILE].reverse().forEach(([y, rr]) => pts.push(new THREE.Vector2(rr - 0.12, Math.max(0.25, y))));
+    pts.push(new THREE.Vector2(0, 0.25));
+    const glass = new THREE.Mesh(
+      new THREE.LatheGeometry(pts, 96),
+      new THREE.MeshPhysicalMaterial({
+        color: 0xffffff, roughness: 0.04, metalness: 0, transmission: 1, thickness: 0.4, ior: 1.5,
+        transparent: true, opacity: 1, envMapIntensity: 1.2, specularIntensity: 1,
+      }),
+    );
+    glass.castShadow = true;
+    g.add(glass);
+    // manico
+    const handleCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(4.9, 7.5, 0), new THREE.Vector3(7.4, 7.2, 0), new THREE.Vector3(7.8, 4.6, 0),
+      new THREE.Vector3(6.6, 2.4, 0), new THREE.Vector3(5.1, 2.2, 0),
+    ]);
+    const handle = new THREE.Mesh(new THREE.TubeGeometry(handleCurve, 48, 0.38, 16), glass.material);
+    g.add(handle);
+
+    // liquido: lathe dell'interno, tagliato da clipping plane
+    const liq: THREE.Vector2[] = [new THREE.Vector2(0, 0.26)];
+    SERVER_PROFILE.forEach(([y, rr]) => liq.push(new THREE.Vector2(rr - 0.2, Math.max(0.26, y))));
+    this.serverLiquidMat = new THREE.MeshPhysicalMaterial({
+      color: 0x4a1f08, roughness: 0.08, transmission: 0.35, thickness: 4, ior: 1.34,
+      attenuationColor: new THREE.Color(0x5a2408), attenuationDistance: 1.4,
+      clippingPlanes: [this.clipPlane], side: THREE.DoubleSide,
+    });
+    this.serverLiquid = new THREE.Mesh(new THREE.LatheGeometry(liq, 72), this.serverLiquidMat);
+    g.add(this.serverLiquid);
+    this.serverLiquidTop = new THREE.Mesh(
+      new THREE.CircleGeometry(1, 64),
+      new THREE.MeshPhysicalMaterial({ color: 0x3a1606, roughness: 0.05, metalness: 0.0, clearcoat: 1, envMapIntensity: 1.4 }),
+    );
+    this.serverLiquidTop.rotation.x = -Math.PI / 2;
+    g.add(this.serverLiquidTop);
+    g.rotation.y = Math.PI * 0.6;
+    this.serverGroup = g;
+    this.scene.add(g);
+  }
+  private serverGroup!: THREE.Group;
+
+  private buildDripper() {
+    const g = this.dripper;
+    this.v60 = createV60();
+    this.v60.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    g.add(this.v60.group);
+    this.filter = this.v60.filter;
+    this.filter.position.y = 14;
+    this.filter.visible = false;
+
+    // letto di caffè: cono con apice in basso, scalato in modo uniforme dall'apice
+    const bedTex = noiseTexture(256, '#5a3720', ['#3b2213', '#6d4527', '#2a170c', '#7d5330'], 4200, 1.6);
+    const bedGeo = new THREE.ConeGeometry(FILTER_R, FILTER_H, 72, 1, false);
+    bedGeo.rotateX(Math.PI);
+    bedGeo.translate(0, FILTER_H / 2, 0);
+    this.bed = new THREE.Mesh(bedGeo, new THREE.MeshStandardMaterial({ map: bedTex, roughness: 1, bumpMap: bedTex, bumpScale: 1.2 }));
+    this.bed.position.y = FILTER_APEX_Y - DRIPPER_BASE;
+    this.bed.scale.setScalar(0.0001);
+    g.add(this.bed);
+
+    const slurryGeo = bedGeo.clone();
+    this.slurryMat = new THREE.MeshPhysicalMaterial({
+      color: 0x6b3a18, roughness: 0.12, transmission: 0.25, thickness: 2, transparent: true, opacity: 0.94,
+      clearcoat: 1, clearcoatRoughness: 0.1, map: noiseTexture(256, '#7a4a24', ['#a8743f', '#5b3216', '#c4925a'], 900, 3),
+    });
+    this.slurry = new THREE.Mesh(slurryGeo, this.slurryMat);
+    this.slurry.position.y = this.bed.position.y;
+    this.slurry.scale.setScalar(0.0001);
+    g.add(this.slurry);
+
+    g.position.y = DRIPPER_BASE;
+    g.rotation.y = Math.PI * 0.8; // manico verso sinistra/dietro
+    this.scene.add(g);
+  }
+
+  private buildKettle() {
+    const k = createKettle();
+    this.kettleM = k;
+    k.group.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    k.base.traverse((o) => { if ((o as THREE.Mesh).isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    // asse del corpo rispetto al pivot (punta del beccuccio)
+    const axis = k.tipOffset.clone().multiplyScalar(-1);
+    k.base.position.set(KETTLE_BASE.x, 0, KETTLE_BASE.z);
+    this.scene.add(k.base);
+    this.kettleRest.set(KETTLE_BASE.x - axis.x, k.baseHeight + k.restTipHeight, KETTLE_BASE.z - axis.z);
+    this.kettle = k.group;
+    this.kettle.position.copy(this.kettleRest);
+    this.scene.add(this.kettle);
+  }
+  private kettleRest = new THREE.Vector3();
+
+  private buildFlows() {
+    // getto d'acqua del bollitore: cilindro con shader che scorre
+    this.streamMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { uTime: { value: 0 }, uAmount: { value: 0 } },
+      vertexShader: `varying vec2 vUv; varying vec3 vN; varying vec3 vView;
+        void main(){ vUv = uv; vN = normalize(normalMatrix*normal);
+          vec4 mv = modelViewMatrix*vec4(position,1.); vView = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }`,
+      fragmentShader: `uniform float uTime; uniform float uAmount; varying vec2 vUv; varying vec3 vN; varying vec3 vView;
+        float h(float n){ return fract(sin(n)*43758.5453); }
+        void main(){
+          float fres = pow(1.0-abs(dot(vN,vView)),2.0);
+          float flow = sin((vUv.y*40.0 + uTime*28.0)) * 0.5 + 0.5;
+          float streak = smoothstep(0.6,1.0,sin(vUv.x*6.2831*3.0 + vUv.y*8.0 + uTime*6.0));
+          vec3 col = mix(vec3(0.78,0.88,0.95), vec3(1.0), fres*0.8 + streak*0.3 + flow*0.08);
+          float a = (0.35 + fres*0.6 + streak*0.15) * uAmount;
+          gl_FragColor = vec4(col, a);
+        }`,
+    });
+    const sg = new THREE.CylinderGeometry(0.17, 0.12, 1, 16, 24, true);
+    sg.translate(0, -0.5, 0);
+    this.stream = new THREE.Mesh(sg, this.streamMat);
+    this.stream.visible = false;
+    this.scene.add(this.stream);
+
+    this.splash = new THREE.Mesh(
+      new THREE.TorusGeometry(0.6, 0.08, 8, 32),
+      new THREE.MeshBasicMaterial({ color: 0xf2e6d6, transparent: true, opacity: 0, depthWrite: false }),
+    );
+    this.splash.rotation.x = Math.PI / 2;
+    this.scene.add(this.splash);
+
+    // filo di caffè che cade nel server
+    this.dripMat = new THREE.MeshBasicMaterial({ color: 0x6a2c0c, transparent: true, opacity: 0 });
+    const dg = new THREE.CylinderGeometry(0.09, 0.06, 1, 10, 1, true);
+    dg.translate(0, -0.5, 0);
+    this.drip = new THREE.Mesh(dg, this.dripMat);
+    this.drip.position.set(0, DRIPPER_BASE + 0.15, 0);
+    this.scene.add(this.drip);
+
+    // vapore
+    const dot = softDot();
+    for (let i = 0; i < 18; i++) {
+      const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: dot, transparent: true, opacity: 0, depthWrite: false, color: 0xfff4e8 }));
+      s.userData = { seed: Math.random(), src: i % 2 };
+      this.steam.push(s);
+      this.scene.add(s);
+    }
+  }
+
+  private buildSpoon() {
+    const mat = new THREE.MeshPhysicalMaterial({ color: 0xd9d4cc, metalness: 1, roughness: 0.2 });
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 12, 12), mat);
+    stick.position.y = 6;
+    const bowl = new THREE.Mesh(new THREE.SphereGeometry(0.8, 20, 12), mat);
+    bowl.scale.set(1, 0.3, 1.5);
+    this.spoon.add(stick, bowl);
+    this.spoon.rotation.z = 0.25;
+    this.spoon.visible = false;
+    this.scene.add(this.spoon);
+  }
+
+  private buildParticles() {
+    const N = 500;
+    const geo = new THREE.DodecahedronGeometry(0.13, 0);
+    this.grounds = new THREE.InstancedMesh(geo, new THREE.MeshStandardMaterial({ color: 0x4a2a16, roughness: 1 }), N);
+    this.grounds.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.grounds.frustumCulled = false;
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    for (let i = 0; i < N; i++) {
+      this.grounds.setMatrixAt(i, zero);
+      this.groundParticles.push({ m: new THREE.Matrix4(), p: new THREE.Vector3(), v: new THREE.Vector3(), alive: false, s: 1 });
+    }
+    this.scene.add(this.grounds);
+
+    const bgeo = new THREE.SphereGeometry(0.22, 12, 8);
+    this.bubbles = new THREE.InstancedMesh(bgeo, new THREE.MeshPhysicalMaterial({ color: 0xc89a6a, roughness: 0.05, clearcoat: 1, transparent: true, opacity: 0.85 }), 60);
+    this.bubbles.frustumCulled = false;
+    for (let i = 0; i < 60; i++) this.bubbles.setMatrixAt(i, zero);
+    this.dripper.add(this.bubbles);
+  }
+
+  // ————————————————————————— API —————————————————————————
+  private camTween?: ReturnType<typeof animate>[];
+  private flyTo(pos: [number, number, number], target: [number, number, number], duration = 2200) {
+    this.camTween?.forEach((a) => a.pause());
+    const tgt = this.controls.target;
+    this.camTween = [
+      animate(this.camera, { x: pos[0], y: pos[1], z: pos[2], duration, ease: 'inOutCubic' }),
+      animate(tgt, { x: target[0], y: target[1], z: target[2], duration, ease: 'inOutCubic' }),
+    ];
+  }
+
+  private kettleTween?: ReturnType<typeof animate>;
+  private moveKettle(pose: 'rest' | 'pour' | 'heat', duration = 1400) {
+    this.kettleTween?.pause();
+    if (pose === 'rest' || pose === 'heat') {
+      const r = this.kettleRest;
+      this.kettleTween = animate(this.kettle, { x: r.x, y: r.y, z: r.z, rotateZ: 0, rotateY: 0, duration, ease: 'inOutQuart' });
+    } else {
+      this.kettleTween = animate(this.kettle, { x: 1.4, y: CONE_Y1 + 6.5, z: 0, rotateZ: 34, rotateY: 0, duration, ease: 'inOutQuart' });
+    }
+    this.kettleM.setHeating(pose === 'heat' ? 1 : 0);
+  }
+
+  // direzione di vista, punto guardato e raggio del soggetto da inquadrare (cm)
+  private camPoses: Record<Stage, { dir: [number, number, number]; target: [number, number, number]; r: number }> = {
+    intro: { dir: [0.45, 0.42, 1], target: [9, 11, -1], r: 25 },
+    setup: { dir: [-0.5, 0.45, 1], target: [8, 11, -1], r: 21 },
+    heat: { dir: [0.75, 0.35, 1], target: [18, 8, -5], r: 12.5 },
+    grind: { dir: [0.15, 1.6, 0.6], target: [0, 19, 0], r: 7.5 },
+    rinse: { dir: [0.4, 0.8, 1], target: [2, 19, 0], r: 11 },
+    dose: { dir: [0.2, 1.4, 0.7], target: [0, 19, 0], r: 8 },
+    brew: { dir: [0.35, 0.35, 1], target: [6, 19, 0], r: 17 },
+    done: { dir: [0.2, 0.25, 1], target: [0, 6, 0], r: 9 },
+  };
+
+  private poseFor(stage: Stage): [[number, number, number], [number, number, number]] {
+    const { dir, target, r } = this.camPoses[stage];
+    const v = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
+    const h = v * this.camera.aspect;
+    // solo la parte alta (~45%) dello schermo è libera dal foglio
+    const dist = Math.max(r / h, r / (v * 0.5)) * 1.05;
+    const d = new THREE.Vector3(...dir).normalize().multiplyScalar(dist);
+    return [[target[0] + d.x, target[1] + d.y, target[2] + d.z], target];
+  }
+
+
+  setStage(stage: Stage) {
+    const prev = this.stage;
+    this.stage = stage;
+    const [p, t] = this.poseFor(stage);
+    this.flyTo(p, t);
+    this.state.orbit = stage === 'intro' ? 1 : 0;
+
+    animate(this.state, { steamKettle: stage === 'heat' || stage === 'rinse' ? 1 : 0.25, duration: 1500 });
+    if (stage === 'brew') this.moveKettle('pour');
+    else this.moveKettle(stage === 'heat' ? 'heat' : 'rest');
+
+    if (stage === 'intro' || stage === 'setup' || stage === 'heat' || stage === 'grind') {
+      if (prev === 'done' || prev === 'brew' || prev === 'dose' || prev === 'rinse') this.resetBrew();
+    }
+    if (stage === 'done') animate(this.state, { steamServer: 1, duration: 2000 });
+  }
+
+  resetBrew() {
+    animate(this.state, { bed: 0.0001, slurryMl: 0, serverMl: 0, filterWet: 0, filterIn: 0, steamServer: 0, duration: 900, ease: 'inOutQuad' });
+    this.filter.visible = false;
+  }
+
+  /** filtro che scende nel dripper + risciacquo */
+  placeFilter(): Promise<void> {
+    this.filter.visible = true;
+    this.filter.position.y = 14;
+    this.filter.rotation.y = -1.2;
+    return new Promise((res) => {
+      createTimeline({ onComplete: () => res() })
+        .add(this.filter, { y: [14, 0], rotateY: [-70, 0], duration: 1500, ease: 'outBounce' })
+        .add(this.state, { filterIn: 1, duration: 10 });
+    });
+  }
+
+  rinseFilter(): Promise<void> {
+    return new Promise((res) => {
+      this.moveKettle('pour', 1000);
+      createTimeline({ onComplete: () => res() })
+        .add(this.state, { pourAmount: 1, duration: 400 }, 1000)
+        .add(this.state, { filterWet: 1, slurryMl: 0, duration: 2600, ease: 'outQuad' }, 1000)
+        .add(this.state, { serverMl: 90, dripAmount: 0.9, duration: 2600, ease: 'inQuad' }, 1300)
+        .add(this.state, { pourAmount: 0, duration: 300 }, 3600)
+        .add(this.state, { dripAmount: 0, duration: 600 }, 4000)
+        .call(() => this.moveKettle('rest', 1200), 3900)
+        // scarta l'acqua del risciacquo
+        .add(this.serverGroup, { rotateZ: [0, -10, 0], duration: 1400, ease: 'inOutSine' }, 4600)
+        .add(this.state, { serverMl: 0, duration: 1200, ease: 'inQuad' }, 4700);
+    });
+  }
+
+  /** caffè macinato che cade nel filtro */
+  addGrounds(fraction: number): Promise<void> {
+    const N = this.groundParticles.length;
+    let i = 0;
+    const spawn = setInterval(() => {
+      for (let k = 0; k < 14 && i < N; k++, i++) {
+        const pt = this.groundParticles[i];
+        pt.alive = true;
+        const a = Math.random() * Math.PI * 2;
+        const rr = Math.random() * 1.2;
+        pt.p.set(Math.cos(a) * rr + 0.5, CONE_Y1 + 10 + Math.random() * 2, Math.sin(a) * rr);
+        pt.v.set((Math.random() - 0.5) * 2, -4 - Math.random() * 4, (Math.random() - 0.5) * 2);
+        pt.s = 0.6 + Math.random() * 0.9;
+      }
+      if (i >= N) clearInterval(spawn);
+    }, 40);
+    return new Promise((res) => {
+      animate(this.state, { bed: fraction, duration: 2600, delay: 500, ease: 'outCubic', onComplete: () => res() });
+    });
+  }
+
+  /** stato della brew in tempo reale */
+  updateBrew(o: { slurryMl: number; serverMl: number; pouring: boolean; bloom: boolean; draining: number }) {
+    this.state.slurryMl = o.slurryMl;
+    this.state.serverMl = o.serverMl;
+    this.state.dripAmount += ((o.draining > 0.05 ? Math.min(1, 0.35 + o.draining / 3) : 0) - this.state.dripAmount) * 0.1;
+    this.state.pourAmount += ((o.pouring ? 1 : 0) - this.state.pourAmount) * 0.2;
+    this.state.bloom += ((o.bloom ? 1 : 0) - this.state.bloom) * 0.05;
+  }
+
+  swirl() {
+    animate(this.dripper, { rotateX: [0, 4, -4, 3, -3, 0], rotateZ: [0, -4, 4, -3, 3, 0], duration: 2200, ease: 'inOutSine' });
+    animate(this.serverGroup, { rotateX: [0, 2, -2, 0], rotateZ: [0, -2, 2, 0], duration: 2200, ease: 'inOutSine' });
+    animate(this.state, { swirl: [0, 1, 0], duration: 2400 });
+  }
+
+  stir() {
+    const sp = this.spoon;
+    sp.visible = true;
+    const y = CONE_Y1 - 2;
+    const path = { a: 0 };
+    sp.position.set(1.6, y, 0);
+    animate(path, {
+      a: [0, Math.PI * 2, 0],
+      duration: 3000,
+      ease: 'inOutSine',
+      onUpdate: () => {
+        sp.position.x = Math.cos(path.a) * 1.6;
+        sp.position.z = Math.sin(path.a) * 1.6;
+      },
+      onComplete: () => { sp.visible = false; },
+    });
+    animate(this.state, { swirl: [0, 1, 0], duration: 3000 });
+  }
+
+  pulseScale() {
+    animate(this.serverGroup, { y: [SCALE_TOP, SCALE_TOP - 0.08, SCALE_TOP], duration: 500, ease: 'outElastic' });
+  }
+
+  // ————————————————————————— loop —————————————————————————
+  private tmpM = new THREE.Matrix4();
+  private tmpQ = new THREE.Quaternion();
+  private tmpS = new THREE.Vector3();
+  private tmpV = new THREE.Vector3();
+
+  private tick() {
+    this.clock.update();
+    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const t = this.clock.getElapsed();
+    const s = this.state;
+
+    if (s.orbit > 0.5 && !this.camTween?.some((a) => !a.completed)) {
+      this.controls.autoRotate = true;
+      this.controls.autoRotateSpeed = 0.6;
+    } else this.controls.autoRotate = false;
+    this.controls.update();
+
+    // letto + slurry: scala uniforme dall'apice del cono
+    const bedVol = s.bed * CONE_VOL;
+    const bedScale = Math.max(0.0001, Math.cbrt(s.bed));
+    const bloomPuff = 1 + s.bloom * 0.06 + Math.sin(t * 2) * 0.01 * s.bloom;
+    this.bed.scale.set(bedScale, bedScale * bloomPuff, bedScale);
+    const slurryVol = s.slurryMl > 0.5 ? bedVol * 0.55 + s.slurryMl : 0;
+    const sl = Math.min(0.97, Math.cbrt(slurryVol / CONE_VOL));
+    const slurryVisible = sl > bedScale * 0.98;
+    this.slurry.visible = slurryVisible;
+    if (slurryVisible) this.slurry.scale.setScalar(Math.max(sl, bedScale * 1.01));
+    if (this.slurryMat.map) {
+      this.slurryMat.map.rotation += dt * (0.05 + s.swirl * 2.5 + s.pourAmount * 0.6);
+      this.slurryMat.map.center.set(0.5, 0.5);
+    }
+    // bolle del bloom
+    const zero = this.tmpM.makeScale(0, 0, 0);
+    const surfY = FILTER_APEX_Y - DRIPPER_BASE + FILTER_H * (slurryVisible ? this.slurry.scale.x : bedScale) * (slurryVisible ? 1 : bloomPuff);
+    const surfR = FILTER_R * (slurryVisible ? this.slurry.scale.x : bedScale);
+    for (let i = 0; i < 60; i++) {
+      if (s.bloom < 0.05 || s.bed < 0.01) { this.bubbles.setMatrixAt(i, zero); continue; }
+      const ph = (t * 0.6 + i * 0.37) % 1;
+      const a = i * 2.39996;
+      const rr = Math.sqrt((i * 0.618) % 1) * surfR * 0.85;
+      const sc = Math.sin(ph * Math.PI) * s.bloom * (0.5 + ((i * 7) % 5) / 6);
+      this.tmpM.compose(this.tmpV.set(Math.cos(a) * rr, surfY + 0.05, Math.sin(a) * rr), this.tmpQ.identity(), this.tmpS.setScalar(sc));
+      this.bubbles.setMatrixAt(i, this.tmpM);
+    }
+    this.bubbles.instanceMatrix.needsUpdate = true;
+
+    // filtro bagnato
+    this.v60.setFilterWet(s.filterWet);
+    this.v60.update?.(dt, t);
+    this.scaleM.update?.(dt, t);
+    this.kettleM.update?.(dt, t);
+
+    // server
+    const lvl = s.serverMl > 0.5 ? serverLevelFor(s.serverMl) : 0;
+    const showLiquid = lvl > 0.3;
+    this.serverLiquid.visible = this.serverLiquidTop.visible = showLiquid;
+    if (showLiquid) {
+      const worldY = this.serverGroup.position.y + lvl;
+      this.clipPlane.constant = worldY;
+      this.serverLiquidTop.position.y = lvl;
+      this.serverLiquidTop.scale.setScalar(serverR(lvl) - 0.21);
+      // colore: dall'acqua (risciacquo) al caffè
+      const coffeeness = Math.min(1, s.bed * 8);
+      this.serverLiquidMat.color.setHex(0xbcd2dc).lerp(new THREE.Color(0x4a1f08), coffeeness);
+      this.serverLiquidMat.attenuationColor.setHex(0xd8ecf2).lerp(new THREE.Color(0x5a2408), coffeeness);
+      this.serverLiquidMat.transmission = 1 - coffeeness * 0.65;
+      (this.serverLiquidTop.material as THREE.MeshPhysicalMaterial).color.setHex(0xcfe2ea).lerp(new THREE.Color(0x3a1606), coffeeness);
+    }
+
+    // getto dal bollitore
+    const pa = s.pourAmount;
+    this.stream.visible = pa > 0.02;
+    if (this.stream.visible) {
+      this.pourAngle += dt * 2.4;
+      const rr = 1.4 * Math.min(1, s.bed > 0.01 ? 1 : 0.6);
+      const ox = Math.cos(this.pourAngle) * rr, oz = Math.sin(this.pourAngle) * rr;
+      // il bollitore segue la spirale
+      if (this.stage === 'brew' || this.stage === 'rinse') {
+        this.kettle.position.x += (ox + 0.2 - this.kettle.position.x) * 0.08;
+        this.kettle.position.z += (oz - this.kettle.position.z) * 0.08;
+      }
+      this.kettle.getWorldPosition(this.tmpV);
+      const tipY = this.tmpV.y;
+      const targetY = DRIPPER_BASE + Math.max(surfY, CONE_Y0 - DRIPPER_BASE + 1);
+      this.stream.position.copy(this.tmpV);
+      this.stream.scale.set(pa, Math.max(0.1, tipY - targetY), pa);
+      this.streamMat.uniforms.uAmount.value = pa;
+      this.splash.position.set(this.tmpV.x, targetY + 0.05, this.tmpV.z);
+      const sp = (t * 3) % 1;
+      this.splash.scale.setScalar(0.5 + sp * 1.4);
+      (this.splash.material as THREE.MeshBasicMaterial).opacity = (1 - sp) * 0.6 * pa;
+    } else (this.splash.material as THREE.MeshBasicMaterial).opacity = 0;
+    this.streamMat.uniforms.uTime.value = t;
+
+    // filo nel server
+    const da = s.dripAmount;
+    this.dripMat.opacity = Math.min(0.9, da);
+    const serverTop = this.serverGroup.position.y + Math.max(0.3, lvl);
+    this.drip.scale.set(0.4 + da * 0.8, Math.max(0.1, DRIPPER_BASE + 0.15 - serverTop), 0.4 + da * 0.8);
+    this.drip.visible = da > 0.03;
+    const coffeeness = Math.min(1, s.bed * 8);
+    this.dripMat.color.setHex(0xcfe5ef).lerp(new THREE.Color(0x6a2c0c), coffeeness);
+
+    // vapore
+    this.kettle.getWorldPosition(this.tmpV);
+    for (const sp of this.steam) {
+      const { seed, src } = sp.userData as { seed: number; src: number };
+      const life = (t * 0.25 + seed) % 1;
+      const amt = src === 0 ? s.steamKettle : Math.max(s.steamServer, Math.min(1, s.serverMl / 150) * 0.6);
+      const base = src === 0
+        ? this.tmpV.clone()
+        : new THREE.Vector3(0, this.stage === 'done' ? SCALE_TOP + SERVER_H : CONE_Y1 + 0.5, 0);
+      sp.position.set(
+        base.x + Math.sin(t * 0.7 + seed * 20) * (0.5 + life * 2),
+        base.y + life * 9,
+        base.z + Math.cos(t * 0.5 + seed * 10) * (0.5 + life * 1.5),
+      );
+      sp.scale.setScalar(2 + life * 6);
+      (sp.material as THREE.SpriteMaterial).opacity = Math.sin(life * Math.PI) * 0.22 * amt;
+    }
+
+    // particelle di macinato
+    let any = false;
+    const bedTopY = DRIPPER_BASE + FILTER_APEX_Y - DRIPPER_BASE + FILTER_H * bedScale;
+    this.groundParticles.forEach((pt, i) => {
+      if (!pt.alive) return;
+      any = true;
+      pt.v.y -= 30 * dt;
+      pt.p.addScaledVector(pt.v, dt);
+      const maxR = coneR(Math.max(CONE_Y0, pt.p.y)) - 0.3;
+      const rr = Math.hypot(pt.p.x, pt.p.z);
+      if (pt.p.y < CONE_Y1 && rr > maxR) {
+        pt.p.x *= maxR / rr;
+        pt.p.z *= maxR / rr;
+        pt.v.x *= -0.3;
+        pt.v.z *= -0.3;
+      }
+      if (pt.p.y < bedTopY + 0.1) {
+        pt.alive = false;
+        this.grounds.setMatrixAt(i, zero);
+        return;
+      }
+      this.tmpM.compose(pt.p, this.tmpQ.setFromAxisAngle(this.tmpV.set(1, 1, 0).normalize(), t * 4 + i), this.tmpS.setScalar(pt.s));
+      this.grounds.setMatrixAt(i, this.tmpM);
+    });
+    if (any || this.groundsDirty) {
+      this.grounds.instanceMatrix.needsUpdate = true;
+      this.groundsDirty = any;
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+  private groundsDirty = true;
+
+  /** sposta il centro dell'inquadratura quando il pannello UI è aperto */
+  private offset = { k: -1 };
+  setPanelOpen(open: boolean) {
+    animate(this.offset, { k: open ? 1 : -1, duration: 1100, ease: 'inOutCubic', onUpdate: () => this.applyOffset() });
+  }
+  private applyOffset() {
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    // mobile-only: il bottom sheet (k=1) o il testo hero (k=-1) coprono la parte bassa → alza la scena
+    const k = this.offset.k;
+    const oy = h * (k > 0 ? 0.25 : 0.2) * Math.abs(k);
+    this.camera.setViewOffset(w, h, 0, oy, w, h);
+    this.camera.updateProjectionMatrix();
+  }
+
+  private resize() {
+    const w = this.canvas.clientWidth || window.innerWidth;
+    const h = this.canvas.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h, false);
+    this.camera.aspect = w / h;
+    this.applyOffset();
+    this.camera.updateProjectionMatrix();
+  }
+
+  /** frazione del volume del cono occupata da `grams` di macinato */
+  static bedFractionFor(grams: number): number {
+    return Math.min(0.45, (grams * 2.3) / CONE_VOL);
+  }
+}

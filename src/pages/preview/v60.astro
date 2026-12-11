@@ -1,0 +1,28 @@
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Preview · V60</title>
+    <style>
+      html, body { margin: 0; background: #1a130e; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <canvas style="position:fixed;inset:0;width:100vw;height:100vh"></canvas>
+    <script>
+      import { previewModel } from '../../lib/models/preview';
+      import { createV60 } from '../../lib/models/v60';
+
+      const q = new URLSearchParams(location.search);
+      const m = previewModel(() => createV60());
+      m.setFilterWet(Number(q.get('wet') ?? 0));
+      if (q.has('nofilter')) m.filter.visible = false;
+      const tri = { n: 0 };
+      m.group.traverse((o) => {
+        const g = (o as import('three').Mesh).geometry;
+        if (g) tri.n += (g.index ? g.index.count : g.attributes.position.count) / 3;
+      });
+      console.log('v60 triangles', tri.n);
+    </script>
+  </body>
+</html>

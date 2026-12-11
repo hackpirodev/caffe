@@ -1,43 +1,21 @@
-# Astro Starter Kit: Minimal
+# Fioritura — guida V60
+
+Web app mobile per preparare il caffè filtro con l'Hario V60, guidata passo per passo con una scena 3D animata.
+
+- Ricette: **Ultimate V60** (James Hoffmann) e **4:6** (Tetsu Kasuya), con dose, tostatura, gusto e corpo regolabili
+- 4 passi: Ricetta → Prepara → Versa → Assaggia
+- Timer con peso target in tempo reale, avvisi sonori, vibrazione e guida vocale in italiano
+- Diagnosi del gusto a fine tazza (macinatura, temperatura, dose)
+
+Stack: [Astro](https://astro.build), [three.js](https://threejs.org) (modelli procedurali in `src/lib/models`), [anime.js](https://animejs.com) v5.
+
+## Sviluppo
 
 ```sh
-pnpm create astro@latest -- --template minimal
+pnpm install
+pnpm dev            # http://localhost:4321
+pnpm build          # output in dist/
 ```
 
-> 🧑‍🚀 **Seasoned astronaut?** Delete this file. Have fun!
-
-## 🚀 Project Structure
-
-Inside of your Astro project, you'll see the following folders and files:
-
-```text
-/
-├── public/
-├── src/
-│   └── pages/
-│       └── index.astro
-└── package.json
-```
-
-Astro looks for `.astro` or `.md` files in the `src/pages/` directory. Each page is exposed as a route based on its file name.
-
-There's nothing special about `src/components/`, but that's where we like to put any Astro/React/Vue/Svelte/Preact components.
-
-Any static assets, like images, can be placed in the `public/` directory.
-
-## 🧞 Commands
-
-All commands are run from the root of the project, from a terminal:
-
-| Command                   | Action                                           |
-| :------------------------ | :----------------------------------------------- |
-| `pnpm install`             | Installs dependencies                            |
-| `pnpm dev`             | Starts local dev server at `localhost:4321`      |
-| `pnpm build`           | Build your production site to `./dist/`          |
-| `pnpm preview`         | Preview your build locally, before deploying     |
-| `pnpm astro ...`       | Run CLI commands like `astro add`, `astro check` |
-| `pnpm astro -- --help` | Get help using the Astro CLI                     |
-
-## 👀 Want to learn more?
-
-Feel free to check [our documentation](https://docs.astro.build) or jump into our [Discord server](https://astro.build/chat).
+Anteprime dei singoli modelli in sviluppo: `/preview/v60`, `/preview/scale`, `/preview/kettle`.
+Salto diretto a una fase (solo dev): `/#go=brew&t=60`.

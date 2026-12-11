@@ -1,0 +1,47 @@
+---
+// Anteprima isolata del bollitore (solo sviluppo).
+// /preview/kettle?angle=0&dist=50&y=8&tilt=35&heat=1&temp=93
+---
+
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Preview · Kettle</title>
+    <style>html,body{margin:0;background:#1a130e;overflow:hidden} vite-error-overlay,astro-dev-toolbar{display:none!important}</style>
+  </head>
+  <body>
+    <canvas style="position:fixed;inset:0;width:100vw;height:100vh"></canvas>
+    <script>
+      import * as THREE from 'three';
+      import { previewModel } from '../../lib/models/preview';
+      import { createKettle } from '../../lib/models/kettle';
+
+      previewModel(() => {
+        const q = new URLSearchParams(location.search);
+        const k = createKettle();
+        const wrap = new THREE.Group();
+        wrap.position.x = Number(q.get("x") ?? 1.5);
+        wrap.add(k.base);
+        k.group.position.set(k.tipOffset.x, k.baseHeight + k.restTipHeight, k.tipOffset.z);
+        k.group.rotation.z = (Number(q.get('tilt') ?? 0) * Math.PI) / 180;
+        wrap.add(k.group);
+        k.setHeating(Number(q.get('heat') ?? 0));
+        k.setTemperature(Number(q.get('temp') ?? 93));
+        if (q.get('tip')) {
+          const m = new THREE.Mesh(new THREE.SphereGeometry(0.15), new THREE.MeshBasicMaterial({ color: 0xff0000 }));
+          k.group.add(m);
+        }
+        let tris = 0;
+        wrap.traverse((o) => {
+          const g = (o as THREE.Mesh).geometry;
+          if (g) tris += (g.index ? g.index.count : g.attributes.position.count) / 3;
+        });
+        console.log('kettle tris', tris, 'restTipHeight', k.restTipHeight, 'baseHeight', k.baseHeight);
+        (window as unknown as { __tris: number }).__tris = tris;
+        document.title = `tris ${Math.round(tris)}`;
+        return { group: wrap, update: (dt: number, t: number) => k.update?.(dt, t) };
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,26 @@
+---
+---
+
+<html lang="it">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Preview · Bilancia</title>
+    <style>
+      html, body { margin: 0; background: #1a130e; overflow: hidden; }
+    </style>
+  </head>
+  <body>
+    <canvas style="position:fixed;inset:0;width:100vw;height:100vh"></canvas>
+    <script>
+      import { previewModel } from '../../lib/models/preview';
+      import { createScale } from '../../lib/models/scale';
+
+      const q = new URLSearchParams(location.search);
+      const m = previewModel(() => createScale()) as ReturnType<typeof createScale>;
+      m.setDisplay(Number(q.get('g') ?? 247.3), q.get('time') ?? '2:41', q.get('label') ?? undefined);
+      if (q.get('off') === '1') m.setActive(false);
+      if (q.get('press')) m.press(q.get('press') === 'timer' ? 'timer' : 'tare');
+    </script>
+  </body>
+</html>
