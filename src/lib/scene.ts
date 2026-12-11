@@ -4,6 +4,12 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { createV60, V60_DIMS, type V60Model } from './models/v60';
 import { createScale, SCALE_TOP, type ScaleModel } from './models/scale';
 import { createKettle, type KettleModel } from './models/kettle';
+import type { EnvPart } from './env/layout';
+
+// ambiente "caffè vintage" (+ tocco boliviano): moduli caricati uno alla volta dopo il set
+const ENV_MODULES = import.meta.glob<Record<string, unknown>>([
+  './env/architecture.ts', './env/furniture.ts', './env/decor.ts', './env/lighting.ts', './env/bolivia.ts',
+]);
 import { animate, createTimeline } from 'animejs';
 import 'animejs/adapters/three';
 
@@ -12,9 +18,8 @@ export type Anchor = Pickable | 'cone';
 export type Stage = 'intro' | 'setup' | 'heat' | 'grind' | 'rinse' | 'dose' | 'tare' | 'ready' | 'brew' | 'done';
 
 // ——— Geometria di riferimento (unità ≈ cm) ———
-const SERVER_H = 9.6;
 const KETTLE_BASE = { x: 21, z: -5 };
-const DRIPPER_BASE = SCALE_TOP + SERVER_H + 0.1; // y del piatto del dripper
+const DRIPPER_BASE = SCALE_TOP; // il drip decanter (cono + caraffa) poggia sulla bilancia
 const CONE_Y0 = DRIPPER_BASE + V60_DIMS.coneY0; // punta interna del cono
 const CONE_Y1 = DRIPPER_BASE + V60_DIMS.coneY1; // bordo superiore interno
 const CONE_R0 = V60_DIMS.coneR0;
@@ -25,40 +30,6 @@ const FILTER_APEX_Y = CONE_Y0 - (CONE_R0 * (CONE_Y1 - CONE_Y0)) / (CONE_R1 - CON
 const FILTER_H = CONE_Y1 - FILTER_APEX_Y;
 const FILTER_R = CONE_R1 - 0.12;
 const CONE_VOL = (Math.PI * FILTER_R * FILTER_R * FILTER_H) / 3; // "ml"
-
-// profilo interno del server (raggio in funzione di y locale)
-const SERVER_PROFILE: [number, number][] = [
-  [0.0, 3.7], [0.4, 4.3], [1.5, 4.9], [3.5, 5.2], [5.5, 5.0], [7.5, 4.4], [9.0, 4.1], [9.6, 4.15],
-];
-function serverR(y: number): number {
-  const p = SERVER_PROFILE;
-  if (y <= p[0][0]) return p[0][1];
-  for (let i = 1; i < p.length; i++) {
-    if (y <= p[i][0]) {
-      const k = (y - p[i - 1][0]) / (p[i][0] - p[i - 1][0]);
-      return p[i - 1][1] + (p[i][1] - p[i - 1][1]) * k;
-    }
-  }
-  return p[p.length - 1][1];
-}
-// volume interno del server fino a quota h (integrazione numerica) → ml
-const SERVER_VOL_TABLE: number[] = [];
-{
-  let v = 0;
-  const dy = 0.05;
-  for (let y = 0; y <= SERVER_H; y += dy) {
-    SERVER_VOL_TABLE.push(v);
-    const rr = serverR(y) - 0.25;
-    v += Math.PI * rr * rr * dy;
-  }
-}
-function serverLevelFor(ml: number): number {
-  const t = SERVER_VOL_TABLE;
-  // il server reale è più capiente: scala così 300 ml ≈ 45% dell'altezza
-  const v = ml * 1.6;
-  for (let i = 1; i < t.length; i++) if (t[i] >= v) return i * 0.05;
-  return SERVER_H - 0.3;
-}
 
 function noiseTexture(size: number, base: string, dots: string[], count: number, rMax: number): THREE.CanvasTexture {
   const c = document.createElement('canvas');
@@ -101,6 +72,7 @@ export class BrewScene {
   controls: OrbitControls;
   clock = new THREE.Timer();
   ready: Promise<void>;
+  private envParts: EnvPart[] = [];
 
   private dripper = new THREE.Group();
   private filter!: THREE.Mesh;
@@ -110,10 +82,6 @@ export class BrewScene {
   private bed!: THREE.Mesh;
   private slurry!: THREE.Mesh;
   private slurryMat!: THREE.MeshPhysicalMaterial;
-  private serverLiquid!: THREE.Mesh;
-  private serverLiquidTop!: THREE.Mesh;
-  private serverLiquidMat!: THREE.MeshPhysicalMaterial;
-  private clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), 0);
   private kettle = new THREE.Group(); // pivot = punta del beccuccio
   private stream!: THREE.Mesh;
   private streamMat!: THREE.ShaderMaterial;
@@ -185,12 +153,10 @@ export class BrewScene {
       () => {
         const pmrem = new THREE.PMREMGenerator(this.renderer);
         this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-        this.scene.environmentIntensity = 0.75;
+        this.scene.environmentIntensity = 0.6;
         pmrem.dispose();
       },
-      () => { this.buildLights(); this.buildTable(); },
       () => this.buildScale(),
-      () => this.buildServer(),
       () => this.buildDripper(),
       () => this.buildKettle(),
       () => { this.buildFlows(); this.buildSpoon(); this.buildParticles(); },
@@ -199,6 +165,22 @@ export class BrewScene {
       step();
       await yieldToMain();
     }
+    // la stanza intorno: un modulo per task, così nessun blocco lungo
+    for (const load of Object.values(ENV_MODULES)) {
+      try {
+        const mod = await load();
+        const factory = Object.entries(mod).find(([k, v]) => k.startsWith('create') && typeof v === 'function')?.[1] as (() => EnvPart) | undefined;
+        if (!factory) continue;
+        const part = factory();
+        this.scene.add(part.group);
+        this.envParts.push(part);
+      } catch (e) {
+        console.error('ambiente: modulo non caricato', e);
+      }
+      await yieldToMain();
+    }
+    // senza il modulo luci (non dovrebbe succedere) usa le luci di base
+    if (!this.envParts.some((p) => p.group.name === 'lighting')) this.buildLights();
     // compila gli shader in parallelo (KHR_parallel_shader_compile) prima del primo frame
     await this.renderer.compileAsync(this.scene, this.camera).catch(() => undefined);
     await yieldToMain();
@@ -226,20 +208,7 @@ export class BrewScene {
     this.scene.add(rim);
   }
 
-  private buildTable() {
-    const wood = noiseTexture(512, '#3a281d', ['#2c1d14', '#46301f', '#33241a'], 2200, 1.4);
-    wood.repeat.set(3, 3);
-    const table = new THREE.Mesh(
-      new THREE.CircleGeometry(70, 96),
-      new THREE.MeshStandardMaterial({ map: wood, roughness: 0.75, metalness: 0, color: 0x9a8a80 }),
-    );
-    table.rotation.x = -Math.PI / 2;
-    table.receiveShadow = true;
-    this.scene.add(table);
-    // vignetta morbida sul tavolo
-    const fog = new THREE.Fog(0x120d0a, 130, 260);
-    this.scene.fog = fog;
-  }
+
 
   private buildScale() {
     this.scaleM = createScale();
@@ -262,54 +231,8 @@ export class BrewScene {
     this.scaleM.press(b);
   }
 
-  private buildServer() {
-    const g = new THREE.Group();
-    g.position.y = SCALE_TOP;
-    // vetro: profilo esterno + bordo + interno
-    const pts: THREE.Vector2[] = [];
-    pts.push(new THREE.Vector2(0, 0));
-    SERVER_PROFILE.forEach(([y, rr]) => pts.push(new THREE.Vector2(rr + 0.12, y)));
-    pts.push(new THREE.Vector2(SERVER_PROFILE[SERVER_PROFILE.length - 1][1] - 0.05, SERVER_H + 0.05));
-    [...SERVER_PROFILE].reverse().forEach(([y, rr]) => pts.push(new THREE.Vector2(rr - 0.12, Math.max(0.25, y))));
-    pts.push(new THREE.Vector2(0, 0.25));
-    const glass = new THREE.Mesh(
-      new THREE.LatheGeometry(pts, 96),
-      new THREE.MeshPhysicalMaterial({
-        // vetro senza transmission (niente render pass extra su mobile): trasparenza + riflessi
-        color: 0xffffff, roughness: 0.04, metalness: 0, ior: 1.5, clearcoat: 1, depthWrite: false,
-        transparent: true, opacity: 0.22, envMapIntensity: 2, specularIntensity: 1,
-      }),
-    );
-    glass.castShadow = true;
-    g.add(glass);
-    // manico
-    const handleCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(4.9, 7.5, 0), new THREE.Vector3(7.4, 7.2, 0), new THREE.Vector3(7.8, 4.6, 0),
-      new THREE.Vector3(6.6, 2.4, 0), new THREE.Vector3(5.1, 2.2, 0),
-    ]);
-    const handle = new THREE.Mesh(new THREE.TubeGeometry(handleCurve, 48, 0.38, 16), glass.material);
-    g.add(handle);
-
-    // liquido: lathe dell'interno, tagliato da clipping plane
-    const liq: THREE.Vector2[] = [new THREE.Vector2(0, 0.26)];
-    SERVER_PROFILE.forEach(([y, rr]) => liq.push(new THREE.Vector2(rr - 0.2, Math.max(0.26, y))));
-    this.serverLiquidMat = new THREE.MeshPhysicalMaterial({
-      color: 0x4a1f08, roughness: 0.08, ior: 1.34, transparent: true, opacity: 0.92,
-      clippingPlanes: [this.clipPlane], side: THREE.DoubleSide,
-    });
-    this.serverLiquid = new THREE.Mesh(new THREE.LatheGeometry(liq, 72), this.serverLiquidMat);
-    g.add(this.serverLiquid);
-    this.serverLiquidTop = new THREE.Mesh(
-      new THREE.CircleGeometry(1, 64),
-      new THREE.MeshPhysicalMaterial({ color: 0x3a1606, roughness: 0.15, metalness: 0.0, clearcoat: 0.4, envMapIntensity: 0.45 }),
-    );
-    this.serverLiquidTop.rotation.x = -Math.PI / 2;
-    g.add(this.serverLiquidTop);
-    g.rotation.y = Math.PI * 0.6;
-    this.serverGroup = g;
-    this.scene.add(g);
-  }
-  private serverGroup!: THREE.Group;
+  /** il decanter è un unico oggetto: caraffa = dripper */
+  private get serverGroup(): THREE.Group { return this.dripper; }
 
   private buildDripper() {
     const g = this.dripper;
@@ -399,7 +322,7 @@ export class BrewScene {
     const dg = new THREE.CylinderGeometry(0.09, 0.06, 1, 10, 1, true);
     dg.translate(0, -0.5, 0);
     this.drip = new THREE.Mesh(dg, this.dripMat);
-    this.drip.position.set(0, DRIPPER_BASE + 0.15, 0);
+    this.drip.position.set(0, DRIPPER_BASE + V60_DIMS.dripY, 0);
     this.scene.add(this.drip);
 
     // vapore
@@ -579,7 +502,6 @@ export class BrewScene {
 
   swirl() {
     animate(this.dripper, { rotateX: [0, 4, -4, 3, -3, 0], rotateZ: [0, -4, 4, -3, 3, 0], duration: 2200, ease: 'inOutSine' });
-    animate(this.serverGroup, { rotateX: [0, 2, -2, 0], rotateZ: [0, -2, 2, 0], duration: 2200, ease: 'inOutSine' });
     animate(this.state, { swirl: [0, 1, 0], duration: 2400 });
   }
 
@@ -613,7 +535,7 @@ export class BrewScene {
   private pickRoots(): [Pickable, THREE.Object3D][] {
     return [
       ['kettle', this.kettle], ['kettle', this.kettleM.base], ['dripper', this.dripper],
-      ['scale', this.scaleM.group], ['server', this.serverGroup],
+      ['scale', this.scaleM.group],
     ];
   }
 
@@ -635,10 +557,10 @@ export class BrewScene {
       case 'dripper': return out.set(0, CONE_Y1 + 2.2, 0);
       case 'cone': return out.set(0, CONE_Y1 - 1, 0);
       case 'scale': return out.set(0, SCALE_TOP + 0.2, 7.2);
-      case 'server': return out.set(0, SCALE_TOP + SERVER_H * 0.55, 4.5);
+      case 'server': return out.set(0, DRIPPER_BASE + V60_DIMS.dripY * 0.45, 4);
       case 'kettle': {
         const o = this.kettleM.tipOffset;
-        return this.kettle.localToWorld(out.set(-o.x, -o.y + 12.5, -o.z));
+        return this.kettle.localToWorld(out.set(-o.x, -o.y + 16, -o.z));
       }
     }
   }
@@ -719,24 +641,14 @@ export class BrewScene {
     if (s.filterIn > 0 && !this.filter.visible) { this.filter.visible = true; this.filter.position.y = 0; this.filter.rotation.y = 0; }
     this.v60.setFilterWet(s.filterWet);
     this.v60.update?.(dt, t);
+    for (const p of this.envParts) p.update?.(dt, t);
     this.scaleM.update?.(dt, t);
     this.kettleM.update?.(dt, t);
 
-    // server
-    const lvl = s.serverMl > 0.5 ? serverLevelFor(s.serverMl) : 0;
-    const showLiquid = lvl > 0.3;
-    this.serverLiquid.visible = this.serverLiquidTop.visible = showLiquid;
-    if (showLiquid) {
-      const worldY = this.serverGroup.position.y + lvl;
-      this.clipPlane.constant = worldY;
-      this.serverLiquidTop.position.y = lvl;
-      this.serverLiquidTop.scale.setScalar(serverR(lvl) - 0.21);
-      // colore: dall'acqua (risciacquo) al caffè
-      const coffeeness = Math.min(1, s.bed * 8);
-      this.serverLiquidMat.color.setHex(0xbcd2dc).lerp(new THREE.Color(0x4a1f08), coffeeness);
-      this.serverLiquidMat.opacity = 0.35 + coffeeness * 0.57;
-      (this.serverLiquidTop.material as THREE.MeshPhysicalMaterial).color.setHex(0xcfe2ea).lerp(new THREE.Color(0x3a1606), coffeeness);
-    }
+    // caraffa: il liquido lo gestisce il modello del decanter (segue la forma a campana)
+    const coffeeness = Math.min(1, s.bed * 8);
+    this.v60.setLiquid(s.serverMl, coffeeness);
+    const lvl = this.v60.liquidLevel(s.serverMl);
 
     // getto dal bollitore
     const pa = s.pourAmount;
@@ -766,10 +678,9 @@ export class BrewScene {
     // filo nel server
     const da = s.dripAmount;
     this.dripMat.opacity = Math.min(0.9, da);
-    const serverTop = this.serverGroup.position.y + Math.max(0.3, lvl);
-    this.drip.scale.set(0.4 + da * 0.8, Math.max(0.1, DRIPPER_BASE + 0.15 - serverTop), 0.4 + da * 0.8);
+    const serverTop = this.serverGroup.position.y + lvl;
+    this.drip.scale.set(0.4 + da * 0.8, Math.max(0.1, DRIPPER_BASE + V60_DIMS.dripY - serverTop), 0.4 + da * 0.8);
     this.drip.visible = da > 0.03;
-    const coffeeness = Math.min(1, s.bed * 8);
     this.dripMat.color.setHex(0xcfe5ef).lerp(new THREE.Color(0x6a2c0c), coffeeness);
 
     // vapore
@@ -780,7 +691,7 @@ export class BrewScene {
       const amt = src === 0 ? s.steamKettle : Math.max(s.steamServer, Math.min(1, s.serverMl / 150) * 0.6);
       const base = src === 0
         ? this.tmpV.clone()
-        : new THREE.Vector3(0, this.stage === 'done' ? SCALE_TOP + SERVER_H : CONE_Y1 + 0.5, 0);
+        : new THREE.Vector3(0, CONE_Y1 + 0.5, 0);
       sp.position.set(
         base.x + Math.sin(t * 0.7 + seed * 20) * (0.5 + life * 2),
         base.y + life * 9,

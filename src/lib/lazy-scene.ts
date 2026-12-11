@@ -2,7 +2,7 @@ import type { BrewScene, Stage } from './scene';
 
 // Copia leggera delle misure del cono (vedi models/v60.ts → V60_DIMS) per non
 // importare three.js nel bundle iniziale.
-const Y0 = 0.9, Y1 = 9.2, R0 = 0.75, R1 = 5.6;
+const Y0 = 22.2 - 5 / Math.tan(Math.PI / 6), Y1 = 22.2, R0 = 0.7, R1 = 5.7;
 const APEX = Y0 - (R0 * (Y1 - Y0)) / (R1 - R0) + 0.25;
 const H = Y1 - APEX;
 const R = R1 - 0.12;

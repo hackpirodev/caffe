@@ -17,12 +17,15 @@
       const m = previewModel(() => createV60());
       m.setFilterWet(Number(q.get('wet') ?? 0));
       if (q.has('nofilter')) m.filter.visible = false;
+      m.setLiquid(Number(q.get('ml') ?? 0), Number(q.get('coffee') ?? 0));
+      console.log('v60 level', q.get('ml'), m.liquidLevel(Number(q.get('ml') ?? 0)).toFixed(2), 'cap@cone', m.liquidLevel(1e6).toFixed(2));
       const tri = { n: 0 };
       m.group.traverse((o) => {
         const g = (o as import('three').Mesh).geometry;
         if (g) tri.n += (g.index ? g.index.count : g.attributes.position.count) / 3;
       });
       console.log('v60 triangles', tri.n);
+      (window as unknown as { v60info: unknown }).v60info = { tri: tri.n, cap: m.liquidLevel(1e6), l90: m.liquidLevel(90), l250: m.liquidLevel(250), l500: m.liquidLevel(500), l700: m.liquidLevel(700) };
     </script>
   </body>
 </html>

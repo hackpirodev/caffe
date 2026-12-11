@@ -1,12 +1,17 @@
-// Bollitore elettrico a collo d'oca (design generico, nessun marchio).
+// Bollitore da piano cottura a collo d'oca (~1 L), modellato sulle foto di riferimento.
+// Corpo a tronco di cono in acciaio spazzolato, fascia in silicone ardesia con nervature
+// a zig-zag e striscia di presa con 3 pad, coperchio piatto a ribalta con termometro,
+// leva d'acciaio con pad per il pollice, manico inclinato soft-touch.
+// Nessun marchio, logo o testo.
 // Unità: centimetri. Y in alto. Beccuccio verso -X, manico verso +X.
 // `group` è il pivot: la sua origine coincide con la punta del beccuccio.
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 
 export interface KettleModel {
   group: THREE.Group;
   restTipHeight: number;
-  /** posizione della punta rispetto al centro del fondo del bollitore (extra, comodo per il posizionamento) */
+  /** posizione della punta rispetto al centro del fondo del bollitore */
   tipOffset: THREE.Vector3;
   base: THREE.Group;
   baseHeight: number;
@@ -18,20 +23,37 @@ export interface KettleModel {
 type V2 = [number, number];
 
 // ---------------------------------------------------------------------------
-// helpers di profilo
+// dimensioni (dalle proporzioni delle foto: altezza/diametro fondo ≈ 1.3)
+const WALL_Y0 = 0.5; // inizio parete sopra il bordino arrotolato
+const WALL_Y1 = 13.6; // fine parete (inizio spalla)
+const WALL_R0 = 5.38;
+const WALL_R1 = 4.26;
+const RIM_Y = 14.02; // bordo superiore del corpo
+const SLEEVE_Y0 = 3.55; // fascia in silicone
+const SLEEVE_Y1 = 12.0;
+const SLEEVE_T = 0.12; // spessore base del silicone
+const RIB_H = 0.14; // altezza nervature
+const RIB_COUNT = 26;
+const ZIG_PERIODS = 6;
+const ZIG_AMP = 0.16;
+const LID_Y = 14.04; // base del coperchio
+const LID_T = 0.26; // spessore totale (con smussi)
+const LID_TOP = LID_Y + LID_T;
+const LID_R = 4.33;
+
+function wallR(y: number) {
+  const t = THREE.MathUtils.clamp((y - WALL_Y0) / (WALL_Y1 - WALL_Y0), 0, 1);
+  return WALL_R0 + (WALL_R1 - WALL_R0) * t;
+}
+const SLOPE = Math.atan2(WALL_R0 - WALL_R1, WALL_Y1 - WALL_Y0); // inclinazione della parete
+
+// ---------------------------------------------------------------------------
+// helpers
 function arc(cx: number, cy: number, r: number, a0: number, a1: number, n: number): V2[] {
   const out: V2[] = [];
   for (let i = 0; i <= n; i++) {
     const a = a0 + ((a1 - a0) * i) / n;
     out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
-  }
-  return out;
-}
-function line(a: V2, b: V2, n: number, skipFirst = true): V2[] {
-  const out: V2[] = [];
-  for (let i = skipFirst ? 1 : 0; i <= n; i++) {
-    const t = i / n;
-    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
   }
   return out;
 }
@@ -44,9 +66,6 @@ function lathe(pts: V2[], seg = 96): THREE.LatheGeometry {
   }
   return new THREE.LatheGeometry(clean, seg);
 }
-
-// ---------------------------------------------------------------------------
-// texture procedurali
 function rand(seed: number) {
   let s = seed >>> 0;
   return () => {
@@ -55,200 +74,201 @@ function rand(seed: number) {
   };
 }
 
-function walnutTexture(): THREE.CanvasTexture {
-  const W = 512, H = 512;
+/** mappa di rugosità a righe sottili (spazzolatura lungo u) */
+function brushedTexture(): THREE.CanvasTexture {
+  const W = 256, H = 512;
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const g = c.getContext('2d')!;
-  const r = rand(7);
-  const grd = g.createLinearGradient(0, 0, W, 0);
-  grd.addColorStop(0, '#4a2f1e');
-  grd.addColorStop(0.5, '#5b3a25');
-  grd.addColorStop(1, '#4a2f1e');
-  g.fillStyle = grd;
+  g.fillStyle = 'rgb(110,110,110)';
   g.fillRect(0, 0, W, H);
-  // venature lungo v (verticali nella canvas)
-  for (let i = 0; i < 150; i++) {
-    const x0 = r() * W;
-    const amp = 2 + r() * 10;
-    const freq = 0.004 + r() * 0.01;
-    const ph = r() * 6.28;
-    const dark = r() < 0.6;
-    g.strokeStyle = dark ? `rgba(30,16,8,${0.15 + r() * 0.35})` : `rgba(140,96,60,${0.08 + r() * 0.18})`;
-    g.lineWidth = 0.6 + r() * (dark ? 2.6 : 1.6);
-    g.beginPath();
-    for (let y = -4; y <= H + 4; y += 4) {
-      const x = x0 + Math.sin(y * freq + ph) * amp + Math.sin(y * freq * 3.1 + ph * 2) * amp * 0.25;
-      if (y < 0) g.moveTo(x, y); else g.lineTo(x, y);
-    }
-    g.stroke();
-  }
-  // pori
-  for (let i = 0; i < 2500; i++) {
-    g.fillStyle = `rgba(20,10,5,${0.15 + r() * 0.25})`;
-    g.fillRect(r() * W, r() * H, 1, 2 + r() * 5);
+  const r = rand(23);
+  for (let i = 0; i < 900; i++) {
+    const y = r() * H;
+    const v = Math.floor(70 + r() * 110);
+    g.fillStyle = `rgba(${v},${v},${v},${0.25 + r() * 0.35})`;
+    g.fillRect(0, y, W, 0.4 + r() * 1.2);
   }
   const t = new THREE.CanvasTexture(c);
-  t.colorSpace = THREE.SRGBColorSpace;
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.anisotropy = 4;
   return t;
 }
 
-function powderBump(): THREE.CanvasTexture {
-  const S = 256;
-  const c = document.createElement('canvas');
-  c.width = c.height = S;
-  const g = c.getContext('2d')!;
-  const img = g.createImageData(S, S);
-  const r = rand(11);
-  for (let i = 0; i < S * S; i++) {
-    const v = 110 + r() * 40;
-    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = v;
-    img.data[i * 4 + 3] = 255;
-  }
-  g.putImageData(img, 0, 0);
-  const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(6, 3);
-  return t;
+/** quadrante del termometro: niente scritte, solo tacche e zone colorate */
+const DIAL_C0 = 20; // °C all'inizio scala
+const DIAL_C1 = 110; // °C a fondo scala
+const DIAL_A0 = 180; // gradi canvas (0 = ore 3, senso orario): ore 9
+const DIAL_A1 = 395; // poco sotto le ore 3
+function dialAngleDeg(c: number) {
+  const k = THREE.MathUtils.clamp((c - DIAL_C0) / (DIAL_C1 - DIAL_C0), 0, 1);
+  return DIAL_A0 + (DIAL_A1 - DIAL_A0) * k;
 }
-
-function brushedTexture(): THREE.CanvasTexture {
-  const S = 256;
+function dialTexture(): THREE.CanvasTexture {
+  const S = 512;
   const c = document.createElement('canvas');
   c.width = c.height = S;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#9a9a9a';
-  g.fillRect(0, 0, S, S);
-  const r = rand(23);
-  for (let i = 0; i < 400; i++) {
-    const y = r() * S;
-    const v = Math.floor(120 + r() * 110);
-    g.fillStyle = `rgba(${v},${v},${v},0.25)`;
-    g.fillRect(0, y, S, 0.5 + r());
+  const cx = S / 2, R = S / 2;
+  const rad = (d: number) => (d * Math.PI) / 180;
+  g.fillStyle = '#1d2634';
+  g.beginPath(); g.arc(cx, cx, R, 0, Math.PI * 2); g.fill();
+  // metà inferiore teal (verso il manico) con granulosità
+  g.fillStyle = '#17a596';
+  g.beginPath(); g.moveTo(cx, cx); g.arc(cx, cx, R * 0.96, rad(8), rad(172)); g.closePath(); g.fill();
+  const r = rand(5);
+  for (let i = 0; i < 900; i++) {
+    const a = rad(10 + r() * 160), d = r() * R * 0.94;
+    g.fillStyle = r() < 0.5 ? 'rgba(120,240,225,0.35)' : 'rgba(0,70,70,0.35)';
+    g.fillRect(cx + Math.cos(a) * d, cx + Math.sin(a) * d, 3, 3);
   }
+  // fascia arancio a sinistra (ore 9) come nel quadrante reale
+  g.fillStyle = '#f08a1c';
+  g.beginPath(); g.moveTo(cx, cx); g.arc(cx, cx, R * 0.96, rad(172), rad(186)); g.closePath(); g.fill();
+  // zona "ideale" arancio sulla scala (85–96 °C)
+  g.strokeStyle = '#f39320';
+  g.lineWidth = R * 0.13;
+  g.beginPath(); g.arc(cx, cx, R * 0.86, rad(dialAngleDeg(85)), rad(dialAngleDeg(96))); g.stroke();
+  // tacche
+  for (let t = DIAL_C0; t <= DIAL_C1; t += 5) {
+    const a = rad(dialAngleDeg(t));
+    const major = t % 10 === 0;
+    const r0 = R * (major ? 0.74 : 0.8), r1 = R * 0.92;
+    g.strokeStyle = 'rgba(235,240,245,0.9)';
+    g.lineWidth = major ? 5 : 3;
+    g.beginPath();
+    g.moveTo(cx + Math.cos(a) * r0, cx + Math.sin(a) * r0);
+    g.lineTo(cx + Math.cos(a) * r1, cx + Math.sin(a) * r1);
+    g.stroke();
+  }
+  // grafica centrale grigio chiaro: disco dentellato con voluta
+  g.fillStyle = '#cfd2d4';
+  g.beginPath();
+  const teeth = 36;
+  for (let i = 0; i <= teeth * 2; i++) {
+    const a = (i / (teeth * 2)) * Math.PI * 2;
+    const rr = R * (i % 2 ? 0.36 : 0.4);
+    const x = cx + Math.cos(a) * rr, y = cx + Math.sin(a) * rr;
+    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  }
+  g.fill();
+  g.strokeStyle = '#3a4350';
+  g.lineWidth = 10;
+  g.beginPath(); g.arc(cx + R * 0.05, cx - R * 0.02, R * 0.2, rad(200), rad(470)); g.stroke();
+  g.fillStyle = '#3a4350';
+  g.beginPath(); g.arc(cx + R * 0.1, cx - R * 0.18, R * 0.06, 0, Math.PI * 2); g.fill();
+  // anello interno scuro del vetro
+  g.strokeStyle = 'rgba(0,0,0,0.55)';
+  g.lineWidth = 8;
+  g.beginPath(); g.arc(cx, cx, R - 4, 0, Math.PI * 2); g.stroke();
   const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
   return t;
 }
 
 // ---------------------------------------------------------------------------
-// tubo con raggio variabile (beccuccio)
-interface SweepOpts {
-  curve: THREE.Curve<THREE.Vector3>;
-  segments: number;
-  radial: number;
-  radius: (t: number) => number;
-  wall: number;
-  /** spostamento lungo la tangente dell'ultimo anello in funzione dell'offset (taglio obliquo) */
-  cut?: (offset: THREE.Vector3) => number;
-  steelFrom?: number; // segmento da cui l'esterno diventa acciaio
+// sweep planare (curva nel piano XY): sezione arbitraria, anelli con scala/offset
+interface Ring { t: number; s: number; off: number }
+function sweep(
+  curve: THREE.Curve<THREE.Vector3>,
+  rings: Ring[],
+  radial: number,
+  section: (a: number, t: number) => [number, number],
+): THREE.BufferGeometry {
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  const P = new THREE.Vector3(), T = new THREE.Vector3(), N = new THREE.Vector3();
+  const B = new THREE.Vector3(0, 0, 1);
+  rings.forEach((ring) => {
+    curve.getPointAt(ring.t, P);
+    curve.getTangentAt(ring.t, T);
+    N.set(-T.y, T.x, 0).normalize();
+    for (let j = 0; j < radial; j++) {
+      const a = (j / radial) * Math.PI * 2;
+      const [sn, sb] = section(a, ring.t);
+      pos.push(
+        P.x + T.x * ring.off + (N.x * sn + B.x * sb) * ring.s,
+        P.y + T.y * ring.off + (N.y * sn + B.y * sb) * ring.s,
+        P.z + T.z * ring.off + (N.z * sn + B.z * sb) * ring.s,
+      );
+      uv.push(j / radial, ring.t);
+    }
+  });
+  for (let i = 0; i < rings.length - 1; i++) {
+    for (let j = 0; j < radial; j++) {
+      const j1 = (j + 1) % radial;
+      const a = i * radial + j, b = (i + 1) * radial + j, c = i * radial + j1, d = (i + 1) * radial + j1;
+      idx.push(a, c, b, c, d, b);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+/** sezione a superellisse (p=2 cerchio, p grande ≈ rettangolo arrotondato) */
+function superSection(hn: (t: number) => number, hb: (t: number) => number, p: number) {
+  const e = 2 / p;
+  return (a: number, t: number): [number, number] => {
+    const c = Math.cos(a), s = Math.sin(a);
+    return [hn(t) * Math.sign(c) * Math.pow(Math.abs(c), e), hb(t) * Math.sign(s) * Math.pow(Math.abs(s), e)];
+  };
+}
+function ringsUniform(n: number, t0 = 0, t1 = 1): Ring[] {
+  const out: Ring[] = [];
+  for (let i = 0; i <= n; i++) out.push({ t: t0 + ((t1 - t0) * i) / n, s: 1, off: 0 });
+  return out;
+}
+/** chiusura a cupola in fondo alla curva */
+function domeEnd(len: number, k: number): Ring[] {
+  const out: Ring[] = [];
+  for (let i = 1; i <= k; i++) {
+    const ph = (i / k) * Math.PI * 0.5;
+    out.push({ t: 1, s: Math.max(0.001, Math.cos(ph)), off: Math.sin(ph) * len });
+  }
+  return out;
 }
 
-function sweptSpout(o: SweepOpts): THREE.BufferGeometry {
-  const { curve, segments, radial } = o;
-  const frames = curve.computeFrenetFrames(segments, false);
-  const pos: number[] = [];
-  const nor: number[] = [];
-  const uv: number[] = [];
-  const idx: number[] = [];
-  const P = new THREE.Vector3();
-  const off = new THREE.Vector3();
-  const nrm = new THREE.Vector3();
-
-  const ring = (inner: boolean) => {
+// ---------------------------------------------------------------------------
+// fascia in silicone: nervature a zig-zag (spigoli netti ai vertici dello zig-zag)
+function ribbedSleeve(): THREE.BufferGeometry {
+  const vA = SLEEVE_Y0 + 0.22, vB = SLEEVE_Y1 - 0.2;
+  const p = (vB - vA) / RIB_COUNT;
+  const SPR = 8; // campioni per nervatura
+  const uMin = vA - ZIG_AMP - p, uMax = vB + ZIG_AMP + p;
+  const rows = Math.ceil((uMax - uMin) / p) * SPR;
+  const kinks = ZIG_PERIODS * 2;
+  const COLS = 4; // colonne per tratto rettilineo
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  const h = (u: number) => {
+    const s = (((u - vA) / p) % 1 + 1) % 1;
+    return RIB_H * Math.pow(Math.sin(Math.PI * s), 0.6);
+  };
+  for (let k = 0; k < kinks; k++) {
+    const th0 = (k / kinks) * Math.PI * 2, th1 = ((k + 1) / kinks) * Math.PI * 2;
+    const z0 = k % 2 ? -ZIG_AMP : ZIG_AMP, z1 = -z0;
     const start = pos.length / 3;
-    for (let i = 0; i <= segments; i++) {
-      const t = i / segments;
-      curve.getPointAt(t, P);
-      const N = frames.normals[i], B = frames.binormals[i], T = frames.tangents[i];
-      const rad = o.radius(t) - (inner ? o.wall : 0);
-      // derivata del raggio per normali corrette sul cono
-      const dr = (o.radius(Math.min(1, t + 0.002)) - o.radius(Math.max(0, t - 0.002))) / (0.004 * curve.getLength());
-      for (let j = 0; j <= radial; j++) {
-        const a = (j / radial) * Math.PI * 2;
-        nrm.set(0, 0, 0).addScaledVector(N, Math.cos(a)).addScaledVector(B, Math.sin(a));
-        off.copy(nrm).multiplyScalar(rad);
-        const v = P.clone().add(off);
-        if (i === segments && o.cut) v.addScaledVector(T, o.cut(off));
-        pos.push(v.x, v.y, v.z);
-        const n = nrm.clone().addScaledVector(T, -dr).normalize();
-        if (inner) n.negate();
-        nor.push(n.x, n.y, n.z);
-        uv.push(j / radial, t);
+    for (let i = 0; i <= rows; i++) {
+      const u = uMin + ((uMax - uMin) * i) / rows;
+      const hu = h(u);
+      for (let j = 0; j <= COLS; j++) {
+        const f = j / COLS;
+        const th = th0 + (th1 - th0) * f;
+        const v = THREE.MathUtils.clamp(u + z0 + (z1 - z0) * f, vA, vB);
+        const r = wallR(v) + SLEEVE_T + hu;
+        pos.push(Math.sin(th) * r, v, Math.cos(th) * r);
+        uv.push(th / (Math.PI * 2), v / 14);
       }
     }
-    return start;
-  };
-  const so = ring(false);
-  const si = ring(true);
-  const row = radial + 1;
-  const outerIdx: number[] = [];
-  const steelIdx: number[] = [];
-  for (let i = 0; i < segments; i++) {
-    const target = o.steelFrom !== undefined && i >= o.steelFrom ? steelIdx : outerIdx;
-    for (let j = 0; j < radial; j++) {
-      const a = so + i * row + j, b = so + (i + 1) * row + j;
-      target.push(a, b, a + 1, b, b + 1, a + 1);
+    const row = COLS + 1;
+    for (let i = 0; i < rows; i++) {
+      for (let j = 0; j < COLS; j++) {
+        const a = start + i * row + j, b = a + 1, c = a + row, d = c + 1;
+        idx.push(a, b, c, b, d, c);
+      }
     }
-  }
-  const innerIdx: number[] = [];
-  for (let i = 0; i < segments; i++) {
-    for (let j = 0; j < radial; j++) {
-      const a = si + i * row + j, b = si + (i + 1) * row + j;
-      innerIdx.push(a, a + 1, b, b, a + 1, b + 1);
-    }
-  }
-  // bordo della punta (anello piatto)
-  const rimStart = pos.length / 3;
-  const lastO = so + segments * row, lastI = si + segments * row;
-  const Tl = frames.tangents[segments];
-  for (let j = 0; j <= radial; j++) {
-    for (const base of [lastO, lastI]) {
-      pos.push(pos[(base + j) * 3], pos[(base + j) * 3 + 1], pos[(base + j) * 3 + 2]);
-      nor.push(Tl.x, Tl.y, Tl.z);
-      uv.push(j / radial, base === lastO ? 1 : 0);
-    }
-  }
-  const rimIdx: number[] = [];
-  for (let j = 0; j < radial; j++) {
-    const a = rimStart + j * 2, b = a + 1, c = a + 2, d = a + 3;
-    rimIdx.push(a, c, b, b, c, d);
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  const all = [...outerIdx, ...steelIdx, ...rimIdx, ...innerIdx];
-  geo.setIndex(all);
-  let s = 0;
-  geo.addGroup(s, outerIdx.length, 0); s += outerIdx.length;
-  geo.addGroup(s, steelIdx.length + rimIdx.length, 1); s += steelIdx.length + rimIdx.length;
-  geo.addGroup(s, innerIdx.length, 2);
-  return geo;
-}
-
-// tubo a raggio variabile semplice (per bracci del manico)
-function variableTube(curve: THREE.Curve<THREE.Vector3>, seg: number, radial: number, rx: (t: number) => number, rz: (t: number) => number): THREE.BufferGeometry {
-  const frames = curve.computeFrenetFrames(seg, false);
-  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
-  const P = new THREE.Vector3();
-  for (let i = 0; i <= seg; i++) {
-    const t = i / seg;
-    curve.getPointAt(t, P);
-    const N = frames.normals[i], B = frames.binormals[i];
-    for (let j = 0; j <= radial; j++) {
-      const a = (j / radial) * Math.PI * 2;
-      const v = P.clone().addScaledVector(N, Math.cos(a) * rx(t)).addScaledVector(B, Math.sin(a) * rz(t));
-      pos.push(v.x, v.y, v.z);
-      uv.push(j / radial, t);
-    }
-  }
-  const row = radial + 1;
-  for (let i = 0; i < seg; i++) for (let j = 0; j < radial; j++) {
-    const a = i * row + j, b = (i + 1) * row + j;
-    idx.push(a, b, a + 1, b, b + 1, a + 1);
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -258,32 +278,101 @@ function variableTube(curve: THREE.Curve<THREE.Vector3>, seg: number, radial: nu
   return g;
 }
 
-// raggio del corpo alla quota y (sezione esterna)
-const BODY_R0 = 5.1, BODY_R1 = 4.5, BODY_Y0 = 0.55, BODY_Y1 = 9.3;
-function bodyRadiusAt(y: number) {
-  const t = THREE.MathUtils.clamp((y - BODY_Y0) / (BODY_Y1 - BODY_Y0), 0, 1);
-  return BODY_R0 + (BODY_R1 - BODY_R0) * t;
+/** striscia liscia verticale della presa (patch sul cono) */
+function gripStrip(thC: number, halfW: number): THREE.BufferGeometry {
+  const COLS = 18;
+  const vs = [SLEEVE_Y0 - 0.01, SLEEVE_Y0 + 0.05, SLEEVE_Y0 + 0.12, SLEEVE_Y1 - 0.12, SLEEVE_Y1 - 0.05, SLEEVE_Y1 + 0.01];
+  const lift = [0, 0.7, 1, 1, 0.7, 0];
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  const D = RIB_H + 0.08;
+  vs.forEach((v, i) => {
+    for (let j = 0; j <= COLS; j++) {
+      const f = j / COLS;
+      const th = thC - halfW + 2 * halfW * f;
+      const e = Math.min(f, 1 - f) * 2 * halfW; // distanza angolare dal bordo
+      const edge = Math.sin(Math.min(1, e / 0.07) * Math.PI * 0.5);
+      const r = wallR(v) + SLEEVE_T + D * edge * lift[i] - 0.03 * (1 - edge);
+      pos.push(Math.sin(th) * r, v, Math.cos(th) * r);
+      uv.push(f, i / (vs.length - 1));
+    }
+  });
+  const row = COLS + 1;
+  for (let i = 0; i < vs.length - 1; i++) {
+    for (let j = 0; j < COLS; j++) {
+      const a = i * row + j, b = a + 1, c = a + row, d = c + 1;
+      idx.push(a, b, c, b, d, c);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** profilo del coperchio: cerchio + linguetta posteriore squadrata verso la cerniera, con feritoie */
+function lidShape(thermoX: number): THREE.Shape {
+  const half = 3.1, back = 4.85, cr = 0.35;
+  const xi = Math.sqrt(LID_R * LID_R - half * half);
+  const a0 = Math.atan2(half, xi);
+  const s = new THREE.Shape();
+  s.moveTo(xi, half);
+  s.absarc(0, 0, LID_R, a0, Math.PI * 2 - a0, false);
+  s.lineTo(back - cr, -half);
+  s.quadraticCurveTo(back, -half, back, -half + cr);
+  s.lineTo(back, half - cr);
+  s.quadraticCurveTo(back, half, back - cr, half);
+  s.lineTo(xi, half);
+  // tre feritoie ad arco concentriche al termometro
+  const R = 2.2, w = 0.11, len = 0.17;
+  for (const c of [Math.PI - 0.6, Math.PI, Math.PI + 0.6]) {
+    const h = new THREE.Path();
+    h.absarc(thermoX, 0, R + w, c - len, c + len, false);
+    h.absarc(thermoX + Math.cos(c + len) * R, Math.sin(c + len) * R, w, c + len, c + len + Math.PI, false);
+    h.absarc(thermoX, 0, R - w, c + len, c - len, true);
+    h.absarc(thermoX + Math.cos(c - len) * R, Math.sin(c - len) * R, w, c - len + Math.PI, c - len + Math.PI * 2, false);
+    s.holes.push(h);
+  }
+  return s;
 }
 
 // ---------------------------------------------------------------------------
 export function createKettle(): KettleModel {
   // ---- materiali
-  const bump = powderBump();
-  const black = new THREE.MeshPhysicalMaterial({
-    color: 0x161616,
-    roughness: 0.55,
-    metalness: 0.25,
-    clearcoat: 0.3,
-    clearcoatRoughness: 0.45,
-    bumpMap: bump,
-    bumpScale: 0.6,
-  });
-  const blackInner = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.8, metalness: 0.1, side: THREE.DoubleSide });
   const brushed = brushedTexture();
-  const steel = new THREE.MeshStandardMaterial({ color: 0xd6d4d0, metalness: 1, roughness: 0.28, roughnessMap: brushed });
-  const darkSteel = new THREE.MeshStandardMaterial({ color: 0x6d6a66, metalness: 1, roughness: 0.35 });
-  const wood = new THREE.MeshPhysicalMaterial({ map: walnutTexture(), roughness: 0.5, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.5 });
-  const rubber = new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.95 });
+  brushed.repeat.set(1, 3);
+  const steel = new THREE.MeshPhysicalMaterial({
+    color: 0x9e9e9b,
+    metalness: 1,
+    roughness: 0.75,
+    roughnessMap: brushed,
+    anisotropy: 0.55,
+  });
+  const flatBrushed = brushed.clone();
+  flatBrushed.repeat.set(0.12, 0.12);
+  flatBrushed.rotation = Math.PI / 2;
+  const steelFlat = new THREE.MeshPhysicalMaterial({ color: 0xb2b1ad, metalness: 1, roughness: 0.7, roughnessMap: flatBrushed });
+  const steelPlain = new THREE.MeshStandardMaterial({ color: 0xb5b3ae, metalness: 1, roughness: 0.28 });
+  const silicone = new THREE.MeshPhysicalMaterial({
+    color: 0x333b47,
+    roughness: 0.62,
+    metalness: 0,
+    sheen: 0.18,
+    sheenColor: new THREE.Color(0x8794a8),
+    sheenRoughness: 0.55,
+  });
+  const softTouch = new THREE.MeshPhysicalMaterial({
+    color: 0x3b3f46,
+    roughness: 0.72,
+    metalness: 0,
+    sheen: 0.25,
+    sheenColor: new THREE.Color(0x7a808a),
+    sheenRoughness: 0.6,
+  });
+  const padMat = new THREE.MeshPhysicalMaterial({ color: 0x2c3440, roughness: 0.55, clearcoat: 0.15, clearcoatRoughness: 0.6 });
+  const rubber = new THREE.MeshStandardMaterial({ color: 0x23282f, roughness: 0.85 });
+  const inner = new THREE.MeshStandardMaterial({ color: 0x0b0b0c, roughness: 0.9, side: THREE.DoubleSide });
 
   const body = new THREE.Group();
   body.name = 'kettle-body';
@@ -293,209 +382,186 @@ export function createKettle(): KettleModel {
     return mesh;
   };
 
-  // ---- corpo (lathe)
-  const prof: V2[] = [];
-  prof.push([0, 0.22]);
-  prof.push(...line([0, 0.22], [4.3, 0.22], 4));
-  prof.push(...arc(4.3, 0.12, 0.1, Math.PI / 2, 0, 3)); // scende al piede
-  prof.push([4.4, 0.04]);
-  prof.push(...arc(4.5, 0.06, 0.06, Math.PI, Math.PI * 1.5, 3)); // piede
-  prof.push([4.7, 0.0]);
-  // smusso inferiore + raccordo verso parete
-  for (let i = 1; i <= 8; i++) {
-    const t = i / 8, u = 1 - t;
-    prof.push([u * u * 4.7 + 2 * u * t * 4.98 + t * t * BODY_R0, u * u * 0 + 2 * u * t * 0.04 + t * t * BODY_Y0]);
-  }
-  for (let i = 1; i <= 16; i++) {
-    const y = BODY_Y0 + ((BODY_Y1 - BODY_Y0) * i) / 16;
-    prof.push([bodyRadiusAt(y), y]);
-  }
-  // spalla arrotondata
-  const shoulder = arc(3.85, BODY_Y1, BODY_R1 - 3.85, 0, Math.PI / 2, 14);
-  prof.push(...shoulder.slice(1));
-  // bordo della bocca: labbro arrotolato
-  prof.push([3.82, BODY_Y1 + 0.7]);
-  prof.push(...arc(3.78, BODY_Y1 + 0.62, 0.08, Math.PI / 2, Math.PI, 4));
-  prof.push([3.7, BODY_Y1 + 0.3]);
-  prof.push([3.7, 9.4]);
-  prof.push([0.0, 9.4]);
-  const bodyGeo = lathe(prof, 128);
-  add(bodyGeo, black);
-
-  // anello d'acciaio sottile alla base della parete (dettaglio)
-  const footRing = new THREE.TorusGeometry(4.98, 0.035, 8, 128);
-  footRing.rotateX(Math.PI / 2);
-  footRing.translate(0, 0.5, 0);
-  add(footRing, darkSteel);
-
-  // ---- coperchio
-  const lidTop = BODY_Y1 + 0.95;
-  const lidProf: V2[] = [];
-  for (let i = 0; i <= 14; i++) {
-    const x = (3.3 * i) / 14;
-    lidProf.push([x, lidTop + 0.25 * (1 - Math.pow(x / 3.3, 2.2))]);
-  }
-  lidProf.push(...arc(3.3, lidTop - 0.12, 0.12, Math.PI / 2, 0, 5).slice(1));
-  lidProf.push([3.42, BODY_Y1 + 0.82]);
-  lidProf.push([3.66, BODY_Y1 + 0.8]);
-  lidProf.push([3.68, BODY_Y1 + 0.74]);
-  lidProf.push([3.64, BODY_Y1 + 0.7]);
-  lidProf.push([3.64, BODY_Y1 + 0.3]);
-  lidProf.push([0, BODY_Y1 + 0.3]);
-  add(lathe(lidProf, 128), black);
-  // filo d'acciaio al bordo del coperchio
-  const lidRing = new THREE.TorusGeometry(3.47, 0.035, 10, 128);
-  lidRing.rotateX(Math.PI / 2);
-  lidRing.translate(0, BODY_Y1 + 0.84, 0);
-  add(lidRing, steel);
-  // fondo interno scuro (si vede attraverso la fessura)
-  const darkDisk = new THREE.CircleGeometry(3.7, 48);
-  darkDisk.rotateX(-Math.PI / 2);
-  darkDisk.translate(0, BODY_Y1 + 0.1, 0);
-  add(darkDisk, blackInner);
-
-  // pomello: stelo nero + legno di noce
-  const knobBase = lidTop + 0.2;
-  const stem = lathe([[0, knobBase - 0.05], [0.55, knobBase - 0.05], [0.55, knobBase + 0.05], [0.38, knobBase + 0.12], [0.36, knobBase + 0.3], [0, knobBase + 0.3]], 48);
-  add(stem, steel);
-  const kp: V2[] = [[0, knobBase + 0.28], [0.5, knobBase + 0.28]];
-  kp.push(...arc(0.5, knobBase + 0.5, 0.22, -Math.PI / 2, 0, 5).slice(1).map(([x, y]) => [x + 0.0, y] as V2));
-  kp.push([0.78, knobBase + 0.9]);
-  kp.push(...arc(0.6, knobBase + 0.92, 0.18, 0, Math.PI / 2, 6).slice(1));
-  kp.push([0.3, knobBase + 1.12]);
-  kp.push([0, knobBase + 1.14]);
-  add(lathe(kp, 64), wood);
-
-  // ---- beccuccio a collo d'oca
-  const sp: V2[] = [
-    [-3.7, 1.9],
-    [-5.2, 2.05],
-    [-6.3, 2.55],
-    [-7.0, 3.75],
-    [-7.25, 5.6],
-    [-7.4, 7.6],
-    [-7.9, 9.4],
-    [-9.0, 10.55],
-    [-10.4, 11.05],
-    [-11.75, 11.0],
+  // ---- corpo in acciaio
+  const prof: V2[] = [
+    [0, 0.3], [4.85, 0.3], [5.02, 0.22], [5.12, 0.06], [5.28, 0.0], [5.45, 0.04],
+    [5.54, 0.15], [5.56, 0.29], [5.5, 0.41], [5.4, 0.48],
   ];
-  const spoutCurve = new THREE.CatmullRomCurve3(sp.map(([x, y]) => new THREE.Vector3(x, y, 0)), false, 'centripetal');
-  const L = spoutCurve.getLength();
-  const rootT = 1.45 / L; // tratto immerso/raccordo
+  const wallYs = [WALL_Y0 + 0.02, 1.5, 1.55, 1.6, 3.0, 6, 9, 12, WALL_Y1];
+  for (const y of wallYs) prof.push([wallR(y) - (y === 1.55 ? 0.035 : 0), y]);
+  prof.push([4.245, 13.78], [4.21, 13.9], [4.14, 13.99], [4.04, RIM_Y], [3.95, RIM_Y - 0.03], [3.9, 13.7], [0, 13.7]);
+  add(lathe(prof, 128), steel);
+  // fondo interno scuro (visibile dalle feritoie)
+  add(new THREE.CircleGeometry(3.9, 40).rotateX(-Math.PI / 2).translate(0, 13.72, 0), inner);
+
+  // ---- fascia in silicone
+  add(ribbedSleeve(), silicone);
+  // labbri lisci in alto e in basso (coprono la chiusura delle nervature)
+  const lipR = (y: number) => wallR(y) + SLEEVE_T + RIB_H + 0.01;
+  const yA = SLEEVE_Y0 + 0.27, yB = SLEEVE_Y1 - 0.25;
+  add(lathe([
+    [wallR(SLEEVE_Y0) - 0.01, SLEEVE_Y0], [lipR(SLEEVE_Y0) - 0.05, SLEEVE_Y0], [lipR(SLEEVE_Y0), SLEEVE_Y0 + 0.05],
+    [lipR(yA), yA - 0.03], [lipR(yA) - 0.06, yA], [wallR(yA) + SLEEVE_T, yA + 0.01],
+  ], 128), silicone);
+  add(lathe([
+    [wallR(yB) + SLEEVE_T, yB - 0.01], [lipR(yB) - 0.06, yB], [lipR(yB), yB + 0.03],
+    [lipR(SLEEVE_Y1), SLEEVE_Y1 - 0.05], [lipR(SLEEVE_Y1) - 0.05, SLEEVE_Y1], [wallR(SLEEVE_Y1) - 0.01, SLEEVE_Y1],
+  ], 128), silicone);
+
+  // striscia di presa con 3 pad (lato beccuccio, verso -Z)
+  const stripTh = Math.atan2(-0.8, -0.6);
+  const stripHalf = 0.24;
+  add(gripStrip(stripTh, stripHalf), silicone);
+  const padTh = stripTh + 0.09;
+  for (const y of [5.15, 7.8, 10.45]) {
+    const g = new RoundedBoxGeometry(0.9, 1.75, 0.5, 3, 0.18);
+    const m = add(g, silicone);
+    const r = wallR(y) + SLEEVE_T + RIB_H + 0.08;
+    m.position.set(Math.sin(padTh) * r, y, Math.cos(padTh) * r);
+    m.rotation.order = 'YXZ';
+    m.rotation.y = padTh;
+    m.rotation.x = -SLOPE;
+  }
+
+  // ---- coperchio piatto a ribalta
+  const THERMO_X = 2.8;
+  const lidGeo = new THREE.ExtrudeGeometry(lidShape(THERMO_X), {
+    depth: LID_T - 0.08,
+    bevelEnabled: true,
+    bevelThickness: 0.04,
+    bevelSize: 0.04,
+    bevelSegments: 2,
+    curveSegments: 72,
+  });
+  lidGeo.rotateX(-Math.PI / 2);
+  lidGeo.translate(0, LID_Y + 0.04, 0);
+  add(lidGeo, steelFlat);
+  // gonna interna del coperchio
+  add(new THREE.CylinderGeometry(3.88, 3.88, 0.35, 64, 1, true).translate(0, LID_Y - 0.15, 0), steelPlain);
+
+  // linguetta in gomma sul fronte (lato beccuccio)
+  const tab = add(new RoundedBoxGeometry(0.75, 0.62, 2.9, 2, 0.14), rubber);
+  tab.position.set(-LID_R + 0.18, LID_TOP + 0.2, 0);
+
+  // ---- staffa del manico, cerniera
+  const brY = 12.95;
+  const bracket = add(new RoundedBoxGeometry(0.32, 2.1, 2.0, 2, 0.08), steelPlain);
+  bracket.position.set(wallR(brY) + 0.12, brY, 0);
+  bracket.rotation.z = SLOPE;
+  const HINGE = new THREE.Vector3(4.72, 13.98, 0);
+  add(new THREE.CylinderGeometry(0.17, 0.17, 2.5, 20).rotateX(Math.PI / 2).translate(HINGE.x, HINGE.y, 0), steelPlain);
+  for (const z of [-1.0, 1.0]) {
+    const ch = add(new RoundedBoxGeometry(0.75, 0.9, 0.14, 2, 0.05), steelPlain);
+    ch.position.set(HINGE.x - 0.12, HINGE.y - 0.3, z);
+  }
+
+  // ---- manico: corta testa sotto il pad + impugnatura inclinata (~48°), sezione quadrata arrotondata
+  const handleCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(5.55, 13.6, 0),
+    new THREE.Vector3(6.5, 13.62, 0),
+    new THREE.Vector3(7.3, 13.35, 0),
+    new THREE.Vector3(8.1, 12.55, 0),
+    new THREE.Vector3(10.6, 9.7, 0),
+    new THREE.Vector3(13.0, 7.0, 0),
+  ], false, 'centripetal');
+  const domeStart = (len: number, k: number): Ring[] => {
+    const out: Ring[] = [];
+    for (let i = k; i >= 1; i--) {
+      const ph = (i / k) * Math.PI * 0.5;
+      out.push({ t: 0, s: Math.max(0.001, Math.cos(ph)), off: -Math.sin(ph) * len });
+    }
+    return out;
+  };
+  const hRings = [...domeStart(0.35, 5), ...ringsUniform(64), ...domeEnd(0.45, 6)];
+  const hn = (t: number) => 0.76 - 0.05 * Math.sin(Math.PI * THREE.MathUtils.clamp((t - 0.25) / 0.75, 0, 1));
+  const hb = (t: number) => 0.9 - 0.08 * t;
+  add(sweep(handleCurve, hRings, 32, superSection(hn, hb, 4.5)), softTouch);
+  // braccio d'acciaio fisso: dalla staffa alla testa del manico (sotto la leva)
+  const armCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(4.42, 13.3, 0),
+    new THREE.Vector3(4.62, 13.85, 0),
+    new THREE.Vector3(5.1, 14.28, 0),
+    new THREE.Vector3(5.9, 14.4, 0),
+    new THREE.Vector3(6.9, 14.42, 0),
+  ], false, 'centripetal');
+  add(sweep(armCurve, ringsUniform(24), 20, superSection(() => 0.06, () => 0.62, 10)), steelPlain);
+
+  // ---- leva d'acciaio: dal termometro, sopra la cerniera, fino al pad del pollice
+  const strapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(THERMO_X, LID_TOP + 0.06, 0),
+    new THREE.Vector3(3.9, LID_TOP + 0.06, 0),
+    new THREE.Vector3(4.6, LID_TOP + 0.04, 0),
+    new THREE.Vector3(5.1, LID_TOP + 0.16, 0),
+    new THREE.Vector3(5.9, LID_TOP + 0.3, 0),
+    new THREE.Vector3(6.75, LID_TOP + 0.33, 0),
+  ], false, 'centripetal');
+  const strapW = (t: number) => 1.62 - 0.12 * Math.sin(Math.PI * t);
+  add(sweep(strapCurve, ringsUniform(40), 24, superSection(() => 0.06, strapW, 10)), steelFlat);
+  // estremità tonde della leva
+  const thermoBase = new THREE.Vector3(THERMO_X, LID_TOP + 0.06, 0);
+  add(new THREE.CylinderGeometry(1.66, 1.66, 0.12, 48).translate(thermoBase.x, thermoBase.y, 0), steelFlat);
+  const padC = strapCurve.getPointAt(1);
+  add(new THREE.CylinderGeometry(1.66, 1.66, 0.12, 48).translate(padC.x, padC.y, 0), steelFlat);
+  // pad del pollice
+  add(lathe([[0, 0], [1.6, 0], [1.66, 0.1], [1.64, 0.24], [1.5, 0.33], [0, 0.36]], 48).translate(padC.x, padC.y + 0.06, 0), padMat);
+
+  // ---- termometro analogico
+  const thermo = new THREE.Group();
+  thermo.position.set(thermoBase.x, thermoBase.y + 0.06, 0);
+  body.add(thermo);
+  add(lathe([[0, 0], [1.5, 0], [1.56, 0.08], [1.58, 0.35], [1.53, 0.55], [1.42, 0.68], [1.33, 0.7], [1.28, 0.64], [1.26, 0.58], [0, 0.58]], 64), steelPlain, thermo);
+  const dial = new THREE.Group();
+  dial.position.y = 0.59;
+  dial.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(
+    new THREE.Vector3(0, 0, -1), // canvas destra → -Z
+    new THREE.Vector3(-1, 0, 0), // canvas alto → beccuccio (-X)
+    new THREE.Vector3(0, 1, 0), // normale del quadrante in alto
+  ));
+  thermo.add(dial);
+  add(new THREE.CircleGeometry(1.3, 48), new THREE.MeshStandardMaterial({ map: dialTexture(), roughness: 0.45 }), dial);
+  const needle = new THREE.Group();
+  needle.position.z = 0.04;
+  dial.add(needle);
+  const needleMat = new THREE.MeshStandardMaterial({ color: 0xe8331c, roughness: 0.4, emissive: 0x3a0800 });
+  add(new THREE.BoxGeometry(1.15, 0.045, 0.02).translate(0.42, 0, 0), needleMat, needle);
+  add(new THREE.CylinderGeometry(0.1, 0.1, 0.06, 16).rotateX(Math.PI / 2), needleMat, needle);
+  // vetro: cupola trasparente leggera (niente transmission)
+  const glass = new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.12, roughness: 0.04, metalness: 0, clearcoat: 1, depthWrite: false });
+  add(new THREE.SphereGeometry(2.2, 40, 6, 0, Math.PI * 2, 0, Math.asin(1.32 / 2.2)).translate(0, 0.62 - Math.sqrt(2.2 * 2.2 - 1.32 * 1.32), 0), glass, thermo);
+
+  // ---- beccuccio a collo d'oca (attacco basso, sale verticale, curva in fuori)
+  const spoutCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-4.5, 3.2, 0),
+    new THREE.Vector3(-5.3, 3.28, 0),
+    new THREE.Vector3(-6.0, 3.7, 0),
+    new THREE.Vector3(-6.42, 4.6, 0),
+    new THREE.Vector3(-6.6, 6.0, 0),
+    new THREE.Vector3(-6.85, 9.0, 0),
+    new THREE.Vector3(-7.08, 11.0, 0),
+    new THREE.Vector3(-7.42, 12.25, 0),
+    new THREE.Vector3(-8.0, 13.0, 0),
+    new THREE.Vector3(-8.75, 13.5, 0),
+  ], false, 'centripetal');
+  const SL = spoutCurve.getLength();
   const spoutR = (t: number) => {
-    const u = THREE.MathUtils.clamp((t - rootT) / (1 - rootT), 0, 1);
-    let r = 0.56 + (0.25 - 0.56) * Math.pow(u, 0.85);
-    // raccordo svasato verso il corpo
-    const d = (t * L) / 1.0; // cm lungo la curva
-    const s = THREE.MathUtils.clamp((d - 0.9) / 2.2, 0, 1);
-    r += 0.34 * Math.pow(1 - s, 2.0);
-    // leggera svasatura della punta
-    const tip = Math.max(0, (t - 0.975) / 0.025);
-    r += 0.035 * tip * tip;
+    const d = t * SL;
+    let r = 0.225 - 0.04 * t;
+    const s = THREE.MathUtils.clamp((d - 0.6) / 1.0, 0, 1);
+    r += 0.28 * Math.pow(1 - s, 2.2); // raccordo saldato al corpo
     return r;
   };
-  const SEG = 180;
-  const up = new THREE.Vector3(0, 1, 0);
-  const spoutGeo = sweptSpout({
-    curve: spoutCurve,
-    segments: SEG,
-    radial: 28,
-    radius: spoutR,
-    wall: 0.06,
-    cut: (off) => -off.dot(up) * 0.45, // il labbro inferiore sporge: taglio salvagoccia
-    steelFrom: SEG - 3,
-  });
-  add(spoutGeo, [black, steel, blackInner]);
-  // punta del beccuccio (centro dell'uscita)
+  add(sweep(spoutCurve, ringsUniform(150), 20, (a, t) => [Math.cos(a) * spoutR(t), Math.sin(a) * spoutR(t)]), steel);
+  // taglio dritto della punta: corona + interno scuro
   const tipLocal = spoutCurve.getPointAt(1);
-
-  // ---- manico controbilanciato
-  const gTop = new THREE.Vector3(8.35, 9.35, 0);
-  const gBot = new THREE.Vector3(7.55, 3.9, 0);
-  const gripDir = gTop.clone().sub(gBot);
-  const gripLen = gripDir.length();
-  gripDir.normalize();
-  const gp: V2[] = [];
-  const GN = 28;
-  for (let i = 0; i <= GN; i++) {
-    const s = i / GN;
-    // sezione ergonomica: rigonfia in basso, assottigliata in alto
-    const r = 0.62 + 0.14 * Math.sin(Math.PI * Math.pow(s, 0.8)) - 0.05 * s;
-    gp.push([r, s * gripLen]);
-  }
-  const gEnd: V2[] = [];
-  const r0 = gp[0][0], r1 = gp[GN][0];
-  gEnd.push([0, -0.12], [r0 * 0.6, -0.1], [r0 * 0.9, -0.04]);
-  const gripPts: V2[] = [...gEnd, ...gp, [r1 * 0.9, gripLen + 0.04], [r1 * 0.6, gripLen + 0.1], [0, gripLen + 0.12]];
-  const gripGeo = lathe(gripPts, 48);
-  gripGeo.scale(1, 1, 0.82);
-  const grip = add(gripGeo, wood);
-  grip.position.copy(gBot);
-  grip.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), gripDir);
-  // ghiere d'acciaio alle estremità dell'impugnatura
-  for (const [s, rr] of [[0, r0], [1, r1]] as const) {
-    const fer = new THREE.CylinderGeometry(rr * 0.92, rr * 0.92, 0.22, 40, 1, true);
-    fer.scale(1, 1, 0.82);
-    const fm = add(fer, black);
-    fm.position.copy(gBot).addScaledVector(gripDir, s === 0 ? -0.15 : gripLen + 0.15);
-    fm.quaternion.copy(grip.quaternion);
-    const cap = new THREE.CircleGeometry(rr * 0.92, 40);
-    cap.rotateX(s === 0 ? Math.PI / 2 : -Math.PI / 2);
-    cap.translate(0, s === 0 ? -0.11 : 0.11, 0);
-    cap.scale(1, 1, 0.82);
-    const cm = add(cap, black);
-    cm.position.copy(fm.position);
-    cm.quaternion.copy(grip.quaternion);
-    const ring = new THREE.TorusGeometry(rr * 0.93, 0.03, 6, 48);
-    ring.rotateX(Math.PI / 2);
-    ring.scale(1, 1, 0.82);
-    const rm = add(ring, steel);
-    rm.position.copy(gBot).addScaledVector(gripDir, s === 0 ? -0.03 : gripLen + 0.03);
-    rm.quaternion.copy(grip.quaternion);
-  }
-  // braccio superiore: piatto, curvo, dal corpo alla testa dell'impugnatura
-  const topEnd = gTop.clone().addScaledVector(gripDir, 0.26);
-  const armTop = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(3.9, 8.6, 0),
-    new THREE.Vector3(5.2, 9.35, 0),
-    new THREE.Vector3(6.6, 9.95, 0),
-    new THREE.Vector3(7.75, 10.05, 0),
-    topEnd.clone().add(new THREE.Vector3(0.05, 0.05, 0)),
-    topEnd.clone().addScaledVector(gripDir, -0.3),
-  ], false, 'centripetal');
-  add(variableTube(armTop, 64, 20, (t) => 0.42 - 0.08 * t, () => 0.5), black);
-  // braccio inferiore
-  const botEnd = gBot.clone().addScaledVector(gripDir, -0.26);
-  const armBot = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(4.4, 3.5, 0),
-    new THREE.Vector3(5.6, 3.35, 0),
-    new THREE.Vector3(6.75, 3.3, 0),
-    botEnd.clone().add(new THREE.Vector3(0.0, -0.05, 0)),
-    botEnd.clone().addScaledVector(gripDir, 0.3),
-  ], false, 'centripetal');
-  add(variableTube(armBot, 48, 20, (t) => 0.3 - 0.03 * t, () => 0.38), black);
-  // piastrine di fissaggio + rivetti
-  const screwMat = new THREE.MeshStandardMaterial({ color: 0x8a8682, metalness: 1, roughness: 0.3 });
-  const mount = (y: number, h: number, w: number) => {
-    const r = bodyRadiusAt(y);
-    const pad = new THREE.CapsuleGeometry(w / 2, h - w, 8, 24);
-    pad.scale(0.32, 1, 1);
-    const pm = add(pad, black);
-    pm.position.set(r - 0.05, y, 0);
-    pm.rotation.z = Math.atan2(BODY_R0 - BODY_R1, BODY_Y1 - BODY_Y0);
-    for (const s of [-1, 1]) {
-      const sc = new THREE.CylinderGeometry(0.075, 0.075, 0.05, 16);
-      sc.rotateZ(Math.PI / 2);
-      const sm = add(sc, screwMat);
-      sm.position.set(r + 0.11, y + s * (h / 2 - w * 0.45), 0);
-      const slot = new THREE.BoxGeometry(0.02, 0.1, 0.022);
-      const slm = add(slot, blackInner);
-      slm.position.set(r + 0.135, sm.position.y, 0);
-      slm.rotation.x = 0.6 * s;
-    }
-  };
-  mount(8.7, 2.0, 0.95);
-  mount(3.45, 1.4, 0.75);
+  const tipT = spoutCurve.getTangentAt(1);
+  const rTip = spoutR(1);
+  const tipQ = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), tipT);
+  const crown = add(new THREE.RingGeometry(rTip - 0.05, rTip, 20), steelPlain);
+  crown.position.copy(tipLocal);
+  crown.quaternion.copy(tipQ);
+  const bore = add(new THREE.CylinderGeometry(rTip - 0.05, rTip - 0.05, 0.4, 16, 1, true).rotateX(Math.PI / 2).translate(0, 0, -0.2), inner);
+  bore.position.copy(tipLocal);
+  bore.quaternion.copy(tipQ);
 
   // ---- assemblaggio pivot
   const group = new THREE.Group();
@@ -504,100 +570,29 @@ export function createKettle(): KettleModel {
   group.add(body);
 
   // ---------------------------------------------------------------------------
-  // base elettrica
+  // piastra a induzione sottile e minimale
   const base = new THREE.Group();
   base.name = 'kettle-base';
-  const BH = 1.3;
-  const BR = 6.6;
-  const bp: V2[] = [];
-  bp.push([0, 0.06], [BR - 0.35, 0.06]);
-  bp.push(...arc(BR - 0.35, 0.36, 0.3, -Math.PI / 2, 0, 6).slice(1));
-  bp.push([BR - 0.08, BH - 0.35]);
-  bp.push(...arc(BR - 0.38, BH - 0.3, 0.3, 0, Math.PI / 2, 8).slice(1));
-  bp.push([5.25, BH]);
-  bp.push(...arc(5.25, BH - 0.06, 0.06, Math.PI / 2, Math.PI, 3).slice(1));
-  bp.push([5.18, BH - 0.12]);
-  bp.push([0, BH - 0.12]);
-  add(lathe(bp, 128), black, base);
-  // piedino in gomma
-  const foot = lathe([[0, 0], [BR - 0.6, 0], [BR - 0.6, 0.07], [0, 0.07]], 64);
-  add(foot, rubber, base);
-  // anello d'acciaio sul bordo superiore
-  const bRing = new THREE.TorusGeometry(BR - 0.16, 0.03, 8, 128);
-  bRing.rotateX(Math.PI / 2);
-  bRing.translate(0, BH - 0.36, 0);
-  add(bRing, steel, base);
-  // anello LED nella gola
-  const ledMat = new THREE.MeshStandardMaterial({ color: 0x1a0c06, emissive: 0xff6a1a, emissiveIntensity: 0, roughness: 0.4 });
-  const ledRing = new THREE.TorusGeometry(5.2, 0.05, 8, 128);
-  ledRing.rotateX(Math.PI / 2);
-  ledRing.translate(0, BH - 0.08, 0);
-  add(ledRing, ledMat, base);
-  // connettore centrale (nascosto dal bollitore)
-  add(new THREE.CylinderGeometry(0.9, 1.0, 0.25, 32).translate(0, BH, 0), darkSteel, base);
-
-  // display della temperatura sul bordo frontale (+Z)
-  const dc = document.createElement('canvas');
-  dc.width = 256; dc.height = 128;
-  const dctx = dc.getContext('2d')!;
-  const dispTex = new THREE.CanvasTexture(dc);
-  dispTex.colorSpace = THREE.SRGBColorSpace;
-  let lastTemp = NaN;
-  const drawTemp = (c: number) => {
-    const v = Math.round(c);
-    if (v === lastTemp) return;
-    lastTemp = v;
-    dctx.fillStyle = '#000';
-    dctx.fillRect(0, 0, 256, 128);
-    dctx.fillStyle = '#ff8a3a';
-    dctx.font = '600 84px "JetBrains Mono", ui-monospace, monospace';
-    dctx.textAlign = 'center';
-    dctx.textBaseline = 'middle';
-    dctx.fillText(`${v}°`, 128, 70);
-    dispTex.needsUpdate = true;
-  };
-  drawTemp(93);
-  const dispMat = new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 0.15, metalness: 0.2, emissive: 0xffffff, emissiveMap: dispTex, emissiveIntensity: 0.9 });
-  const dispAng = -0.12; // leggermente verso il beccuccio
-  const dispR = BR - 0.5;
-  const disp = new THREE.Mesh(new THREE.PlaneGeometry(1.2, 0.6), dispMat);
-  // posizionato sul bordo superiore smussato
-  disp.position.set(Math.sin(dispAng) * (dispR - 0.25), BH + 0.012, Math.cos(dispAng) * (dispR - 0.25));
-  disp.rotation.order = 'YXZ';
-  disp.rotation.y = dispAng;
-  disp.rotation.x = -Math.PI / 2;
-  base.add(disp);
-  // cornice del display
-  const bezel = new THREE.Mesh(new THREE.PlaneGeometry(1.36, 0.74), new THREE.MeshStandardMaterial({ color: 0x0a0a0a, roughness: 0.3, metalness: 0.4 }));
-  bezel.position.copy(disp.position).add(new THREE.Vector3(0, -0.006, 0));
-  bezel.rotation.copy(disp.rotation);
-  base.add(bezel);
-
-  // manopola sul fianco frontale
-  const knobAng = 0.32;
-  const knob = new THREE.Group();
-  const kb = lathe([[0, 0], [0.55, 0], [0.55, 0.05], ...arc(0.47, 0.42, 0.08, 0, Math.PI / 2, 4), [0, 0.5]], 48);
-  // gola zigrinata simulata: anello d'acciaio
-  add(kb, black, knob);
-  const kr = new THREE.TorusGeometry(0.56, 0.025, 6, 48);
-  kr.rotateX(Math.PI / 2);
-  kr.translate(0, 0.06, 0);
-  add(kr, steel, knob);
-  const tick = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.02, 0.3), new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0xffd2a8, emissiveIntensity: 0.5 }));
-  tick.position.set(0, 0.505, -0.22);
-  knob.add(tick);
-  const knobPivot = new THREE.Group();
-  knobPivot.add(knob);
-  knob.rotation.x = Math.PI / 2; // asse lungo +Z
-  knobPivot.position.set(Math.sin(knobAng) * (BR - 0.08), BH * 0.47, Math.cos(knobAng) * (BR - 0.08));
-  knobPivot.rotation.y = knobAng;
-  base.add(knobPivot);
-  // LED di stato accanto alla manopola
-  const ledDotMat = new THREE.MeshStandardMaterial({ color: 0x220c04, emissive: 0xff5a10, emissiveIntensity: 0.05 });
-  const ledDot = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 8), ledDotMat);
-  const la = knobAng + 0.16;
-  ledDot.position.set(Math.sin(la) * (BR - 0.07), BH * 0.47, Math.cos(la) * (BR - 0.07));
-  base.add(ledDot);
+  const BH = 1.0;
+  const BR = 8.4;
+  const housing = new THREE.MeshStandardMaterial({ color: 0x141416, roughness: 0.7, metalness: 0.2 });
+  add(lathe([[0, 0.12], [BR - 0.45, 0.12], [BR - 0.3, 0.2], [BR - 0.22, BH - 0.2], [BR - 0.24, BH - 0.06], [0, BH - 0.06]], 128), housing, base);
+  // anello spazzolato sul bordo superiore
+  add(lathe([[BR - 0.38, BH - 0.06], [BR - 0.2, BH - 0.06], [BR - 0.12, BH - 0.12], [BR - 0.1, BH - 0.32], [BR - 0.18, BH - 0.34], [BR - 0.22, BH - 0.2]], 128), steel, base);
+  // vetro nero
+  const glassTop = new THREE.MeshPhysicalMaterial({ color: 0x060607, roughness: 0.18, metalness: 0, clearcoat: 1, clearcoatRoughness: 0.06 });
+  add(lathe([[0, BH], [BR - 0.42, BH], [BR - 0.36, BH - 0.03], [BR - 0.36, BH - 0.08]], 128), glassTop, base);
+  // piedini
+  for (let i = 0; i < 4; i++) {
+    const a = Math.PI / 4 + (i * Math.PI) / 2;
+    add(new THREE.CylinderGeometry(0.6, 0.6, 0.12, 20).translate(Math.sin(a) * (BR - 1.6), 0.06, Math.cos(a) * (BR - 1.6)), rubber, base);
+  }
+  // anello LED serigrafato sul vetro (si illumina in riscaldamento)
+  const ledMat = new THREE.MeshStandardMaterial({ color: 0x2b2b2e, emissive: 0xff4a14, emissiveIntensity: 0, roughness: 0.5 });
+  add(new THREE.RingGeometry(6.15, 6.3, 128).rotateX(-Math.PI / 2).translate(0, BH + 0.004, 0), ledMat, base);
+  // piccolo LED di stato sul fronte (+Z)
+  const ledDotMat = new THREE.MeshStandardMaterial({ color: 0x1c1c1e, emissive: 0xff5a1e, emissiveIntensity: 0 });
+  add(new THREE.CircleGeometry(0.13, 20).rotateX(-Math.PI / 2).translate(0, BH + 0.004, BR - 1.2), ledDotMat, base);
 
   // ---- stato
   let heat = 0;
@@ -605,18 +600,16 @@ export function createKettle(): KettleModel {
     heat = THREE.MathUtils.clamp(k, 0, 1);
   };
   const setTemperature = (c: number) => {
-    drawTemp(c);
-    // la manopola indica la temperatura impostata (40..100 °C)
-    const k = THREE.MathUtils.clamp((c - 40) / 60, 0, 1);
-    knob.rotation.y = THREE.MathUtils.lerp(2.2, -2.2, k);
+    // angolo canvas (orario) → rotazione locale (antioraria)
+    needle.rotation.z = -THREE.MathUtils.degToRad(dialAngleDeg(c));
   };
-  setTemperature(93);
+  setTemperature(22);
 
   const update = (_dt: number, t: number) => {
     const breathe = 0.85 + 0.15 * Math.sin(t * 2.4);
-    ledMat.emissiveIntensity = heat * 2.2 * breathe;
-    ledDotMat.emissiveIntensity = 0.08 + heat * 3 * breathe;
-    dispMat.emissiveIntensity = 0.55 + heat * 0.6;
+    ledMat.emissiveIntensity = heat * 5 * breathe;
+    ledMat.color.setScalar(0.03 * (1 - heat));
+    ledDotMat.emissiveIntensity = 0.15 + heat * 3 * breathe;
   };
   update(0, 0);
 
