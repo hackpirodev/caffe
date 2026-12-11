@@ -1,5 +1,5 @@
-import { animate, createTimeline, stagger, splitText } from 'animejs';
-import type { BrewScene } from './scene';
+import { animate, splitText, stagger } from 'animejs';
+import type { Anchor, BrewScene, Pickable, Stage } from './scene';
 import { bedFractionFor, lazyScene } from './lazy-scene';
 import {
   buildRecipe, currentPourIndex, diagnose, fmtTime, isPouring, METHODS, targetAt,
@@ -9,213 +9,276 @@ import { beep, speak, setSound, setVoice, soundOn, voiceOn } from './audio';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, root: ParentNode = document) => root.querySelector(s) as T;
 const $$ = <T extends HTMLElement = HTMLElement>(s: string, root: ParentNode = document) => [...root.querySelectorAll(s)] as T[];
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// L'interfaccia è la scena: si avanza toccando gli oggetti.
 type Screen = 'intro' | 'setup' | 'prep' | 'brew' | 'done';
-type Task = 'heat' | 'grind' | 'rinse' | 'dose';
-const FLOW: Screen[] = ['setup', 'prep', 'brew', 'done'];
-const TASKS: Task[] = ['heat', 'grind', 'rinse', 'dose'];
-const LABELS: Record<string, string> = { setup: 'Ricetta', prep: 'Prepara', brew: 'Versa', done: 'Assaggia' };
+type Task = 'heat' | 'rinse' | 'dose' | 'tare';
+const TASKS: { id: Task; on: Pickable; stage: Stage; label: string; title: string; text: () => string }[] = [
+  { id: 'heat', on: 'kettle', stage: 'heat', label: 'Scalda', title: 'Scalda l’acqua', text: () => `${recipe.water + 200} ml a ${recipe.tempC} °C. Tocca il bollitore.` },
+  { id: 'rinse', on: 'dripper', stage: 'rinse', label: 'Filtro', title: 'Sciacqua il filtro', text: () => 'Bagna la carta e butta l’acqua. Tocca il dripper.' },
+  { id: 'dose', on: 'dripper', stage: 'dose', label: 'Caffè', title: `Macina e versa`, text: () => `${recipe.coffee} g, ${recipe.grind.toLowerCase()}. ${recipe.grindHint} Tocca il dripper.` },
+  { id: 'tare', on: 'scale', stage: 'tare', label: 'Tara', title: 'Tara a zero', text: () => 'Tutto sulla bilancia. Tocca la bilancia.' },
+];
+const PROGRESS: Screen[] = ['setup', 'prep', 'brew', 'done'];
 
 const STORE = 'fioritura:v1';
 const defaults: RecipeOptions = { method: 'hoffmann', coffee: 15, roast: 'light', balance: 'balanced', strength: 'standard' };
-
 let opts: RecipeOptions = { ...defaults, ...(JSON.parse(localStorage.getItem(STORE) || '{}') as Partial<RecipeOptions>) };
 let recipe: Recipe = buildRecipe(opts);
 let scene: BrewScene;
-let current: Screen = 'intro';
-const doneTasks = new Set<Task>();
+let screen: Screen = 'intro';
+let taskIdx = 0;
+let busy = false;
 let wakeLock: { release(): Promise<void> } | null = null;
 
 export function initApp() {
   scene = lazyScene($<HTMLCanvasElement>('#scene'));
-  buildStepsNav();
-  bindSetup();
-  bindNav();
+  $('#progress').innerHTML = PROGRESS.map((s) => `<li data-p="${s}"></li>`).join('');
+  bindScenePointer();
+  bindTags();
+  bindDock();
   bindToggles();
-  bindPrep();
-  bindBrew();
-  bindDone();
   refreshRecipe();
-  go('intro', true);
-  introAnimation();
+  go('intro');
+  requestAnimationFrame(placeTags);
   if (import.meta.env.DEV) devJump();
 }
 
 /** solo sviluppo: #go=brew&t=70 salta direttamente a una fase */
 function devJump() {
   const q = new URLSearchParams(location.hash.slice(1));
-  const stage = q.get('go') as Screen | null;
-  if (!stage) return;
-  go(stage);
+  const s = q.get('go') as Screen | null;
+  if (!s) return;
+  go(s);
   const t = Number(q.get('t'));
-  if (stage === 'brew' && t) {
-    setTimeout(() => {
-      brew.started = brew.running = true;
-      $('#b-start').textContent = 'Pausa';
-      brew.t = t;
-      brew.last = performance.now();
-      loop();
-    }, 1500);
+  if (s === 'brew' && t) setTimeout(() => { brew.started = brew.running = true; brew.t = t; brew.last = performance.now(); loop(); }, 1500);
+}
+
+// ————————————————————— didascalia e hotspot —————————————————————
+function caption(title: string, text = '', step = '', reveal = true) {
+  const t = $('#cap-title');
+  const changed = t.dataset.text !== title;
+  t.dataset.text = title;
+  t.textContent = title;
+  $('#cap-text').textContent = text;
+  $('#cap-step').textContent = step;
+  if (reveal && changed) {
+    const { chars } = splitText(t, { chars: true });
+    animate(chars, { opacity: [0, 1], translateY: ['0.5em', 0], delay: stagger(12), duration: 550, ease: 'outExpo' });
+    animate('#cap-text', { opacity: [0, 1], duration: 500, delay: 150 });
   }
 }
 
-// ————————————————————— navigazione —————————————————————
-function buildStepsNav() {
-  const nav = $('#steps');
-  nav.innerHTML = FLOW.map((s, i) => `<button data-go="${s}" data-step="${s}"><i>${i + 1}</i><span>${LABELS[s]}</span></button>`).join('');
+let hotspotTarget: Pickable | null = null;
+function hotspot(on: Pickable | null, label = '') {
+  const hs = $('#hs');
+  hotspotTarget = on;
+  if (!on) { hs.hidden = true; return; }
+  hs.dataset.anchor = on;
+  $('#hs-label').textContent = label;
+  if (hs.hidden) {
+    hs.hidden = false;
+    animate(hs, { scale: [0.4, 1], opacity: [0, 1], duration: 600, ease: 'outBack' });
+  }
 }
 
-function bindNav() {
+/** a ogni frame aggancia tag e hotspot alla proiezione degli oggetti */
+function placeTags() {
+  const app = $('#app');
+  const W = app.clientWidth;
+  const H = app.clientHeight;
+  const top = app.getBoundingClientRect().top;
+  // niente sovrapposizioni con la didascalia (in alto) e con i comandi (in basso)
+  const minY = $('#caption').getBoundingClientRect().bottom - top + 12;
+  const maxY = H - (screen === 'brew' ? 250 : 92);
+  for (const el of $$('#tags > [data-anchor]')) {
+    if (el.hidden) continue;
+    const p = scene.toScreen(el.dataset.anchor as Anchor) as { x: number; y: number } | null;
+    if (!p) { el.style.visibility = 'hidden'; continue; }
+    el.style.visibility = 'visible';
+    const w = el.offsetWidth, h = el.offsetHeight;
+    const place = el.dataset.place ?? 'center';
+    let x = p.x - w / 2;
+    let y = place === 'above' ? p.y - h - 14 : place === 'below' ? p.y + 14 : p.y - h / 2;
+    x = Math.max(10, Math.min(W - w - 10, x));
+    y = Math.max(minY, Math.min(maxY - h, y));
+    el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+  }
+  requestAnimationFrame(placeTags);
+}
+
+// ————————————————————— navigazione —————————————————————
+function go(next: Screen) {
+  if (screen === 'brew' && next !== 'brew') stopBrew(false);
+  const from = screen;
+  screen = next;
+  document.body.dataset.stage = next;
+  const pi = PROGRESS.indexOf(next);
+  $$('#progress li').forEach((li, i) => { li.classList.toggle('done', i < pi); li.classList.toggle('active', i === pi); });
+  $$('#tags .tag').forEach((t) => { t.hidden = t.dataset.show !== next; });
+  $('#brew-hud').hidden = next !== 'brew';
+  $('#drag-hint').hidden = true;
+  dock(null);
+
+  if (next === 'intro') {
+    scene.setStage('intro');
+    caption('Il V60, fatto bene.', 'Tu versi, io ti dico quanto e quando. Ricette di Hoffmann e Kasuya.');
+    hotspot('dripper', 'Tocca per iniziare');
+    setTimeout(showDragHint, 2600);
+  }
+  if (next === 'setup') {
+    if (from !== 'intro') taskIdx = 0;
+    scene.setStage('setup');
+    scene.setDisplay(opts.coffee, '', 'g');
+    caption('La tua ricetta', 'Scegli il metodo. Trascina sulla bilancia per cambiare la dose.', '', true);
+    hotspot(null);
+    dock('Prepara', () => go('prep'));
+    animate($$('#tags .tag:not([hidden])'), { opacity: [0, 1], scale: [0.9, 1], delay: stagger(90, { start: 500 }), duration: 600, ease: 'outBack' });
+  }
+  if (next === 'prep') { taskIdx = 0; showTask(); }
+  if (next === 'brew') enterBrew();
+  if (next === 'done') showDone();
+}
+
+function dock(label: string | null, action?: () => void, opt: { back?: boolean; reset?: boolean } = {}) {
+  const main = $('#d-main');
+  main.classList.remove('quiet');
+  main.hidden = !label;
+  if (label) main.textContent = label;
+  mainAction = action ?? null;
+  $('#d-back').hidden = !opt.back;
+  $('#d-reset').hidden = !opt.reset;
+}
+let mainAction: (() => void) | null = null;
+
+function bindDock() {
+  $('#d-main').addEventListener('click', () => mainAction?.());
+  $('#d-back').addEventListener('click', () => go('setup'));
+  $('#d-reset').addEventListener('click', () => { stopBrew(false); enterBrew(); });
   document.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-go]');
     if (b) go(b.dataset.go as Screen);
   });
+  $('#hs').addEventListener('click', () => { if (hotspotTarget) onTap(hotspotTarget); });
 }
 
-function go(stage: Screen, instant = false) {
-  if (stage === current && !instant) return;
-  if (current === 'brew' && stage !== 'brew') stopBrew(false);
-  const prev = current;
-  current = stage;
-  document.body.dataset.stage = stage;
-  scene.setStage(stage === 'prep' ? nextTask() ?? 'dose' : stage);
-
-  const idx = FLOW.indexOf(stage);
-  $$('#steps [data-step]').forEach((b, i) => {
-    b.classList.toggle('active', i === idx);
-    b.classList.toggle('done', idx > -1 && i < idx);
+// ————————————————————— tocchi sulla scena —————————————————————
+function bindScenePointer() {
+  const cv = $<HTMLCanvasElement>('#scene');
+  let down: { x: number; y: number; t: number; dose?: number } | null = null;
+  cv.addEventListener('pointerdown', (e) => {
+    down = { x: e.clientX, y: e.clientY, t: performance.now() };
+    // in ricetta: trascinare sulla bilancia cambia la dose
+    if (screen === 'setup' && scene.pick(e.clientX, e.clientY) === 'scale') {
+      down.dose = opts.coffee;
+      scene.setControlsEnabled(false);
+      cv.setPointerCapture(e.pointerId);
+    }
   });
-
-  const hero = $('[data-screen="intro"]');
-  const panel = $('#panel');
-  if (stage === 'intro') {
-    panel.classList.remove('open');
-    scene.setPanelOpen(false);
-    hero.hidden = false;
-    if (!instant) introAnimation();
-  } else {
-    if (prev === 'intro') animate(hero, { opacity: [1, 0], translateY: [0, -20], duration: 500, ease: 'inQuad', onComplete: () => { hero.hidden = true; } });
-    panel.classList.add('open');
-    scene.setPanelOpen(true);
-  }
-
-  $$('#panel .screen').forEach((s) => {
-    const on = s.dataset.screen === stage;
-    if (on) {
-      s.hidden = false;
-      const dir = FLOW.indexOf(prev) > idx ? -1 : 1;
-      animate(s, { opacity: [0, 1], translateX: [24 * dir, 0], duration: 600, ease: 'outExpo' });
-    } else s.hidden = true;
+  cv.addEventListener('pointermove', (e) => {
+    if (down?.dose !== undefined) {
+      const v = Math.max(10, Math.min(30, down.dose + Math.round((e.clientX - down.x) / 16)));
+      if (v !== opts.coffee) { opts.coffee = v; refreshRecipe(); beep(1400, 0.02); }
+    } else if (e.pointerType === 'mouse') hoverCursor(e);
+    if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 10) hideDragHint();
   });
-  panelScrollTop();
+  cv.addEventListener('pointerup', (e) => {
+    const d = down;
+    down = null;
+    scene.setControlsEnabled(true);
+    if (!d || d.dose !== undefined) return;
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 8 && performance.now() - d.t < 500) {
+      const hit = scene.pick(e.clientX, e.clientY) as Pickable | null;
+      if (hit) onTap(hit);
+    }
+  });
+}
 
-  if (stage === 'prep') { refreshTasks(); showTip(nextTask() ?? 'dose'); }
-  if (stage === 'brew') resetBrew();
-  if (stage === 'done') showDone();
+let lastHover = 0;
+function hoverCursor(e: PointerEvent) {
+  const now = performance.now();
+  if (now - lastHover < 80) return;
+  lastHover = now;
+  const hit = scene.pick(e.clientX, e.clientY);
+  const active = (hit && hit === hotspotTarget) || (screen === 'setup' && hit === 'scale');
+  $('#scene').style.cursor = active ? 'pointer' : 'grab';
+}
 
-  const hint = $('#hint3d');
-  if (stage !== 'intro' && !hint.dataset.shown) {
-    hint.dataset.shown = '1';
-    animate(hint, { opacity: [0, 0.7, 0.7, 0], duration: 5000, ease: 'linear' });
+function onTap(hit: Pickable) {
+  if (busy) return;
+  scene.poke(hit);
+  if (screen === 'intro') { go('setup'); return; }
+  if (screen === 'prep') {
+    const task = TASKS[taskIdx];
+    if (task && hit === task.on) void runTask(task.id);
+    else if (!task && hit === 'kettle') go('brew');
+    else nudgeHotspot();
+    return;
+  }
+  if (screen === 'brew') {
+    if (!brew.started && (hit === 'kettle' || hit === 'dripper')) void startBrew();
+    else if (brew.finishable && hit === 'dripper') finishBrew();
+    return;
   }
 }
 
-function panelScrollTop() {
-  $('#panel').scrollTo({ top: 0, behavior: 'smooth' });
+function nudgeHotspot() {
+  animate('#hs', { scale: [1, 1.25, 1], duration: 600, ease: 'outElastic(1, .5)' });
 }
 
-function splitReveal(el: HTMLElement) {
-  if (!el.dataset.text) el.dataset.text = el.textContent || '';
-  el.textContent = el.dataset.text;
-  const { chars } = splitText(el, { chars: true });
-  animate(chars, { opacity: [0, 1], translateY: ['0.6em', 0], delay: stagger(14), duration: 600, ease: 'outExpo' });
+let dragHintShown = false;
+function showDragHint() {
+  if (dragHintShown || screen !== 'intro') return;
+  dragHintShown = true;
+  const h = $('#drag-hint');
+  h.hidden = false;
+  animate(h, { opacity: [0, 1], duration: 400 });
+  animate($('i', h), { translateX: [-40, 40, -40], duration: 2400, loop: 2, ease: 'inOutSine', onComplete: hideDragHint });
+}
+function hideDragHint() {
+  const h = $('#drag-hint');
+  if (h.hidden) return;
+  animate(h, { opacity: 0, duration: 300, onComplete: () => { h.hidden = true; } });
 }
 
-function introAnimation() {
-  const hero = $('[data-screen="intro"]');
-  hero.style.opacity = '1';
-  hero.style.transform = '';
-  const title = $('.hero-title', hero);
-  if (!title.dataset.html) title.dataset.html = title.innerHTML;
-  title.innerHTML = title.dataset.html;
-  const { words } = splitText(title, { words: true });
-  createTimeline()
-    .add(words, { opacity: [0, 1], translateY: ['100%', 0], rotateX: [-60, 0], delay: stagger(60), duration: 1100, ease: 'outExpo' }, 300)
-    .add(['.hero-sub', '.hero-cta'], { opacity: [0, 1], translateY: [20, 0], delay: stagger(120), duration: 900, ease: 'outExpo' }, 900);
-}
-
-
-// ————————————————————— setup —————————————————————
-function bindSetup() {
-  $$('#methods .method').forEach((b) => b.addEventListener('click', () => {
-    const m = b.dataset.method as RecipeOptions['method'];
-    if (m === opts.method) return;
-    opts.method = m;
-    opts.coffee = METHODS[m].defaultCoffee;
+// ————————————————————— ricetta —————————————————————
+function bindTags() {
+  $$('#tags .seg').forEach((seg) => seg.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLElement>('button');
+    if (!b) return;
+    const key = seg.dataset.opt!;
+    if (key === 'method') {
+      const m = b.dataset.v as RecipeOptions['method'];
+      if (m !== opts.method) { opts.method = m; opts.coffee = METHODS[m].defaultCoffee; }
+    } else (opts as unknown as Record<string, string>)[key] = b.dataset.v!;
     refreshRecipe(true);
   }));
   $$('[data-dose]').forEach((b) => b.addEventListener('click', () => {
     opts.coffee = Math.max(10, Math.min(30, opts.coffee + Number(b.dataset.dose)));
     refreshRecipe(true);
-    animate('#dose', { scale: [1.25, 1], duration: 500, ease: 'outElastic(1, .5)' });
   }));
-  $$('.seg').forEach((seg) => seg.addEventListener('click', (e) => {
+  $('#tastes').addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('button');
     if (!b) return;
-    (opts as unknown as Record<string, string>)[seg.dataset.opt!] = b.dataset.v!;
-    refreshRecipe(true);
-  }));
+    $$('#tastes button').forEach((x) => x.classList.toggle('active', x === b));
+    const [head, ...rest] = diagnose(b.dataset.taste as Taste, brew.drawdown, recipe);
+    caption(head, rest.join(' '), 'Com’è?');
+    if (b.dataset.taste === 'perfect') confetti(b);
+  });
 }
 
 function refreshRecipe(anim = false) {
   recipe = buildRecipe(opts);
   localStorage.setItem(STORE, JSON.stringify(opts));
-  $$('#methods .method').forEach((b) => b.classList.toggle('active', b.dataset.method === opts.method));
-  $$('.seg').forEach((seg) => {
-    const v = (opts as unknown as Record<string, string>)[seg.dataset.opt!];
-    $$('button', seg).forEach((b) => b.classList.toggle('active', b.dataset.v === v));
-  });
-  $('#dose').textContent = String(opts.coffee);
-  const kOnly = $('.kasuya-only');
-  const showK = opts.method === 'kasuya';
-  if (showK !== !kOnly.hidden) {
-    kOnly.hidden = !showK;
-    if (showK && anim) animate(kOnly, { opacity: [0, 1], translateY: [-10, 0], duration: 500, ease: 'outExpo' });
-  }
-
-  const ratioTxt = `1:${recipe.ratio.toFixed(recipe.ratio % 1 ? 1 : 0)}`;
-  $('#summary').innerHTML = `
-    <div><span>Acqua</span><b>${recipe.water} g</b></div>
-    <div><span>Rapporto</span><b>${ratioTxt}</b></div>
-    <div><span>Temp.</span><b>${recipe.tempC}°</b></div>`;
-  if (anim) animate($$('#summary b'), { opacity: [0.2, 1], duration: 500, delay: stagger(30) });
-  $('#tk-heat').textContent = `${recipe.water + 200} ml a ${recipe.tempC} °C`;
-  $('#tk-grind').textContent = `${recipe.coffee} g · ${recipe.grind.toLowerCase()}`;
-  $('#tk-dose').textContent = `${recipe.coffee} g nel filtro, poi tara`;
-}
-
-const TIPS: Record<Task, () => string> = {
-  heat: () => `Acqua filtrata. 200 ml in più servono per sciacquare.`,
-  grind: () => `${recipe.grindHint} Macina subito prima.`,
-  rinse: () => 'Toglie il gusto di carta e scalda tutto.',
-  dose: () => 'Livella e fai un buchino al centro. Poi tara a 0.',
-};
-
-function nextTask(): Task | undefined {
-  return TASKS.find((t) => !doneTasks.has(t));
-}
-
-function refreshTasks() {
-  $$('#tasks .task').forEach((b) => b.classList.toggle('done', doneTasks.has(b.dataset.task as Task)));
-  const n = nextTask();
-  $$('#tasks .task').forEach((b) => b.classList.toggle('next', b.dataset.task === n));
-  $('[data-screen="prep"] .btn.primary').classList.toggle('ready', !n);
-}
-
-function showTip(t: Task) {
-  const el = $('#task-tip');
-  el.textContent = TIPS[t]();
-  animate(el, { opacity: [0, 1], translateY: [6, 0], duration: 500, ease: 'outExpo' });
+  const val: Record<string, string> = { ...(opts as unknown as Record<string, string>) };
+  $$('#tags .seg').forEach((seg) => $$('button', seg).forEach((b) => b.classList.toggle('active', b.dataset.v === val[seg.dataset.opt!])));
+  $('.kasuya-only').hidden = opts.method !== 'kasuya';
+  $('#dose').textContent = String(recipe.coffee);
+  $('#dose-water').textContent = `${recipe.water} g acqua · ${recipe.grind.toLowerCase()}`;
+  $('#temp').textContent = String(recipe.tempC);
+  if (screen === 'setup') scene.setDisplay(recipe.coffee, '', 'g');
+  if (anim) animate('#dose, #temp', { scale: [1.2, 1], duration: 450, ease: 'outElastic(1, .6)' });
 }
 
 function bindToggles() {
@@ -229,86 +292,81 @@ function bindToggles() {
   sync();
 }
 
-// ————————————————————— preparazione —————————————————————
-let busy = false;
+// ————————————————————— preparazione: tocca gli oggetti in ordine —————————————————————
+function showTask() {
+  const task = TASKS[taskIdx];
+  if (!task) {
+    scene.setStage('ready');
+    caption('Tutto pronto', 'Tocca il bollitore quando sei pronto a versare.', '');
+    hotspot('kettle', 'Versa');
+    dock(null, undefined, { back: true });
+    return;
+  }
+  scene.setStage(task.stage);
+  caption(task.title, task.text(), `${taskIdx + 1} di ${TASKS.length}`);
+  hotspot(task.on, task.label);
+  dock('Già fatto', () => { taskIdx++; showTask(); }, { back: true });
+  $('#d-main').classList.add('quiet');
+}
+
 async function runTask(t: Task) {
-  if (busy) return;
   busy = true;
-  scene.setStage(t);
-  showTip(t);
-  $$('#tasks .task').forEach((b) => b.classList.toggle('active', b.dataset.task === t));
+  hotspot(null);
+  dock(null);
   if (t === 'heat') {
     scene.heatTo(recipe.tempC);
-    await wait(2600);
-  } else if (t === 'grind') {
-    await wait(1800);
+    await wait(3000);
   } else if (t === 'rinse') {
     await scene.placeFilter();
     await scene.rinseFilter();
-  } else {
+  } else if (t === 'dose') {
     if (scene.state.filterIn < 1) { await scene.placeFilter(); scene.state.filterWet = 1; }
     const o = { g: 0 };
     animate(o, { g: recipe.coffee, duration: 3000, delay: 400, ease: 'outCubic', onUpdate: () => scene.setDisplay(o.g) });
     await scene.addGrounds(bedFractionFor(recipe.coffee));
-    await wait(500);
-    scene.setDisplay(0, 'TARE');
-    scene.pulseScale();
+  } else {
     scene.pressScale('tare');
-    beep(1200, 0.06);
+    scene.pulseScale();
+    scene.setDisplay(0, 'TARE');
+    await wait(900);
   }
-  doneTasks.add(t);
-  beep(990, 0.05);
+  beep(990, 0.06);
   busy = false;
-  refreshTasks();
-  const b = $(`#tasks [data-task="${t}"]`);
-  animate($('.tick', b), { scale: [0.4, 1], duration: 600, ease: 'outBack' });
-  const n = nextTask();
-  if (n) { showTip(n); }
-  else {
-    $('#task-tip').textContent = 'Tutto pronto.';
-    animate('[data-screen="prep"] .btn.primary', { scale: [1, 1.05, 1], duration: 700, ease: 'outElastic(1, .5)' });
-  }
+  taskIdx++;
+  showTask();
 }
-
-function bindPrep() {
-  $('#tasks').addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLElement>('.task');
-    if (b) void runTask(b.dataset.task as Task);
-  });
-}
-
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ————————————————————— estrazione —————————————————————
 const brew = {
-  running: false,
-  started: false,
-  t: 0,
-  last: 0,
-  raf: 0,
-  lastIdx: -2,
-  warned: -1,
-  // simulazione visiva
-  poured: 0,
-  inCone: 0,
-  absorbed: 0,
-  server: 0,
-  drawdown: 0,
-  k: 0.04,
+  running: false, started: false, finishable: false,
+  t: 0, last: 0, raf: 0, lastIdx: -2, warned: -1,
+  poured: 0, inCone: 0, absorbed: 0, server: 0, drawdown: 0, k: 0.04,
 };
 
-function bindBrew() {
-  $('#b-start').addEventListener('click', () => {
-    if (!brew.started) startBrew();
-    else if (brew.running) pauseBrew();
-    else resumeBrew();
-  });
-  $('#b-reset').addEventListener('click', () => { stopBrew(false); resetBrew(); });
-  $('#b-finish').addEventListener('click', () => {
-    brew.drawdown = brew.t;
-    stopBrew(true);
-    go('done');
-  });
+function enterBrew() {
+  Object.assign(brew, { running: false, started: false, finishable: false, t: 0, lastIdx: -2, warned: -1, poured: 0, inCone: 0, absorbed: 0, server: 0, drawdown: 0 });
+  const lastWater = [...recipe.pours].reverse().find((p, i, a) => p.target > (a[i + 1]?.target ?? 0));
+  brew.k = Math.min(0.12, Math.max(0.03, Math.log(40) / Math.max(20, recipe.finishAt - (lastWater?.end ?? 120))));
+  scene.setStage('brew');
+  // caffè e filtro presenti anche se la preparazione è stata saltata
+  if (scene.state.bed < 0.01) {
+    void scene.placeFilter();
+    scene.state.filterIn = 1;
+    scene.state.filterWet = 1;
+    scene.state.bed = bedFractionFor(recipe.coffee);
+  }
+  animate(scene.state, { slurryMl: 0, serverMl: 0, duration: 600 });
+  scene.setDisplay(0, '0:00');
+  document.body.classList.remove('pouring');
+  $('#b-total').textContent = `/ ${fmtTime(recipe.finishAt)}`;
+  $('#b-time').textContent = '0:00';
+  $('#b-target').textContent = '0';
+  $('#b-next').textContent = `Primo: ${recipe.pours[0].title.toLowerCase()}`;
+  $<HTMLElement>('#b-bar').style.width = '0%';
+  buildTimeline();
+  caption('Pronto a versare', 'Tocca il bollitore: partono 3 secondi, poi versa.', '');
+  hotspot('kettle', 'Via');
+  dock(null, undefined, { back: true });
 }
 
 function buildTimeline() {
@@ -322,90 +380,64 @@ function buildTimeline() {
     el.className = `seg-p ${isWater ? 'water' : 'action'}`;
     el.style.left = `${(p.start / total) * 100}%`;
     el.style.width = `${Math.max(1.6, ((p.end - p.start) / total) * 100)}%`;
-    el.title = `${fmtTime(p.start)} ${p.title}`;
-    el.innerHTML = `<span>${isWater ? p.target : p.action === 'stir' ? '↻' : '∿'}</span>`;
     tl.appendChild(el);
     prev = p.target;
   });
   const fin = document.createElement('div');
   fin.className = 'seg-p finish';
   fin.style.left = `${(recipe.finishAt / total) * 100}%`;
-  fin.innerHTML = '<span>☕</span>';
   tl.appendChild(fin);
-  animate($$('.seg-p', tl), { scaleY: [0, 1], opacity: [0, 1], delay: stagger(60), duration: 600, ease: 'outBack' });
-}
-
-function resetBrew() {
-  Object.assign(brew, { running: false, started: false, t: 0, lastIdx: -2, warned: -1, poured: 0, inCone: 0, absorbed: 0, server: 0, drawdown: 0 });
-  const lastWater = [...recipe.pours].reverse().find((p, i, a) => p.target > (a[i + 1]?.target ?? 0));
-  const lastEnd = lastWater?.end ?? 120;
-  brew.k = Math.min(0.12, Math.max(0.03, Math.log(40) / Math.max(20, recipe.finishAt - lastEnd)));
-  $('#b-start').textContent = 'Inizia';
-  $('#b-finish').hidden = true;
-  $('#b-total').textContent = `/ ${fmtTime(recipe.finishAt)}`;
-  $('#b-time').textContent = '0:00';
-  $('#b-target').textContent = '0';
-  $('#b-step-k').textContent = '';
-  document.body.classList.remove('pouring');
-  $('#b-step').textContent = 'Pronto';
-  $('#b-note').textContent = 'Bilancia a zero. Premi Inizia e versa al via.';
-  $('#b-next').textContent = '';
-  $<HTMLElement>('#b-bar').style.width = '0%';
-  setRing(0);
-  buildTimeline();
   $<HTMLElement>('#playhead').style.left = '0%';
-  scene.setDisplay(0, '0:00');
-  // assicura caffè e filtro in scena anche se l'utente ha saltato "Mostrami"
-  if (scene.state.bed < 0.01) {
-    void scene.placeFilter();
-    scene.state.filterWet = 1;
-    animate(scene.state, { bed: bedFractionFor(recipe.coffee), duration: 1200, ease: 'outCubic' });
-  }
-  animate(scene.state, { slurryMl: 0, serverMl: 0, duration: 600 });
 }
 
 async function startBrew() {
   brew.started = true;
-  $('#b-start').textContent = '…';
+  hotspot(null);
   const cd = $('#countdown');
   cd.hidden = false;
   for (const n of ['3', '2', '1']) {
     cd.textContent = n;
     beep(660, 0.08);
-    animate(cd, { scale: [1.8, 1], opacity: [0, 1, 0], duration: 900, ease: 'outExpo' });
+    animate(cd, { scale: [1.6, 1], opacity: [0, 1, 0], duration: 900, ease: 'outExpo' });
     await wait(1000);
   }
   cd.hidden = true;
-  if (!brew.started) return;
+  if (!brew.started || screen !== 'brew') return;
   beep(990, 0.18);
   scene.pressScale('timer');
-  requestWakeLock();
+  void requestWakeLock();
   brew.running = true;
   brew.last = performance.now();
-  $('#b-start').textContent = 'Pausa';
+  dock('Pausa', togglePause, { reset: true });
   loop();
 }
 
-function pauseBrew() {
-  brew.running = false;
-  cancelAnimationFrame(brew.raf);
-  $('#b-start').textContent = 'Riprendi';
+function togglePause() {
+  if (brew.running) {
+    brew.running = false;
+    cancelAnimationFrame(brew.raf);
+    $('#d-main').textContent = 'Riprendi';
+  } else {
+    brew.running = true;
+    brew.last = performance.now();
+    $('#d-main').textContent = 'Pausa';
+    loop();
+  }
 }
-function resumeBrew() {
-  brew.running = true;
-  brew.last = performance.now();
-  $('#b-start').textContent = 'Pausa';
-  loop();
-}
+
 function stopBrew(keep: boolean) {
   brew.running = false;
   brew.started = keep && brew.started;
   cancelAnimationFrame(brew.raf);
   releaseWakeLock();
-  speechSynthesis?.cancel();
+  window.speechSynthesis?.cancel();
 }
 
-function setRing(_k: number) { /* progresso mostrato dalla timeline */ }
+function finishBrew() {
+  brew.drawdown = brew.t;
+  stopBrew(true);
+  go('done');
+}
 
 function loop() {
   if (!brew.running) return;
@@ -415,16 +447,14 @@ function loop() {
   brew.t += dt;
   const t = brew.t;
 
-  // ——— simulazione (solo visiva) ———
+  // simulazione visiva di cono e caraffa
   const target = targetAt(recipe, t);
   const added = Math.max(0, target - brew.poured);
   brew.poured = target;
-  const absorbCap = recipe.coffee * 2;
-  const toAbsorb = Math.min(added, Math.max(0, absorbCap - brew.absorbed));
+  const toAbsorb = Math.min(added, Math.max(0, recipe.coffee * 2 - brew.absorbed));
   brew.absorbed += toAbsorb;
   brew.inCone += added - toAbsorb;
-  const k = t < 40 ? brew.k * 0.25 : brew.k;
-  const drained = brew.inCone * (1 - Math.exp(-k * dt));
+  const drained = brew.inCone * (1 - Math.exp(-(t < 40 ? brew.k * 0.25 : brew.k) * dt));
   brew.inCone -= drained;
   brew.server += drained;
   const pouring = isPouring(recipe, t);
@@ -440,22 +470,15 @@ function loop() {
   });
   scene.setDisplay(target, fmtTime(t));
 
-  // ——— UI ———
   $('#b-time').textContent = fmtTime(t);
   $('#b-target').textContent = String(Math.round(target));
-  setRing(t / recipe.finishAt);
   $<HTMLElement>('#playhead').style.left = `${Math.min(100, (t / (recipe.finishAt + 15)) * 100)}%`;
-  if (p) {
-    const k2 = Math.min(1, Math.max(0, (t - p.start) / (p.end - p.start)));
-    $<HTMLElement>('#b-bar').style.width = `${k2 * 100}%`;
-  }
+  if (p) $<HTMLElement>('#b-bar').style.width = `${Math.min(1, Math.max(0, (t - p.start) / (p.end - p.start))) * 100}%`;
 
-  // cambio step
   if (idx !== brew.lastIdx) {
     brew.lastIdx = idx;
     if (p) onStep(p, idx);
   }
-  // pre-avviso 5 s prima del prossimo versamento
   const next = recipe.pours[idx + 1];
   if (next) {
     const left = next.start - t;
@@ -464,21 +487,15 @@ function loop() {
       brew.warned = idx + 1;
       beep(520, 0.06);
       speak(`Preparati: ${next.title}`);
-      animate('#b-next', { opacity: [0.3, 1], duration: 600, ease: 'outExpo' });
     }
-  } else if (t < recipe.finishAt) {
-    $('#b-next').textContent = `Fine a ${fmtTime(recipe.finishAt)}`;
-  }
+  } else if (t < recipe.finishAt) $('#b-next').textContent = `Fine a ${fmtTime(recipe.finishAt)}`;
 
   const lastPour = recipe.pours[recipe.pours.length - 1];
-  if (t > lastPour.end && $('#b-finish').hidden) {
-    $('#b-finish').hidden = false;
-    $('#b-step-k').textContent = '';
+  if (t > lastPour.end && !brew.finishable) {
+    brew.finishable = true;
     document.body.classList.remove('pouring');
-    $('#b-step').textContent = 'Lascia scendere';
-    $('#b-note').textContent = 'Quando il letto è asciutto, premi Finito.';
-    animate('#now', { opacity: [0.4, 1], translateY: [8, 0], duration: 600, ease: 'outExpo' });
-    animate('#b-finish', { scale: [0.6, 1], opacity: [0, 1], duration: 700, ease: 'outBack' });
+    caption('Lascia scendere', 'Quando il letto è asciutto, tocca il dripper.', '');
+    hotspot('dripper', 'Finito');
     speak('Lascia scendere.');
   }
   if (t >= recipe.finishAt && brew.warned !== 999) {
@@ -487,21 +504,12 @@ function loop() {
     setTimeout(() => beep(1320, 0.25), 220);
     speak('Tempo! Togli il dripper.');
   }
-  if (t > recipe.finishAt + 90) {
-    brew.drawdown = t;
-    stopBrew(true);
-    go('done');
-    return;
-  }
+  if (t > recipe.finishAt + 90) { finishBrew(); return; }
   brew.raf = requestAnimationFrame(loop);
 }
 
 function onStep(p: Recipe['pours'][number], idx: number) {
-  $('#b-step-k').textContent = `${idx + 1} di ${recipe.pours.length}`;
-  $('#b-step').textContent = p.title;
-  $('#b-note').textContent = p.note;
-  splitReveal($('#b-step'));
-  animate('#b-note', { opacity: [0, 1], translateY: [8, 0], duration: 600, ease: 'outExpo' });
+  caption(p.title, p.note, `${idx + 1} di ${recipe.pours.length}`);
   animate('#b-target', { scale: [1.12, 1], duration: 700, ease: 'outElastic(1, .6)' });
   $$('#timeline .seg-p').forEach((s, i) => s.classList.toggle('current', i === idx));
   beep(880, 0.12);
@@ -511,31 +519,19 @@ function onStep(p: Recipe['pours'][number], idx: number) {
   if (p.action === 'stir') scene.stir();
 }
 
-// ————————————————————— fine —————————————————————
+// ————————————————————— assaggio —————————————————————
 function showDone() {
   const dd = brew.drawdown;
-  $('#done-lead').innerHTML = dd
-    ? `Finito a <b>${fmtTime(dd)}</b> · ideale ${fmtTime(recipe.finishWindow[0])}–${fmtTime(recipe.finishWindow[1])}. Assaggia tiepido.`
-    : 'Assaggia tiepido: si sente meglio.';
-  $('#advice').innerHTML = '';
+  scene.setStage('done');
+  hotspot(null);
+  caption('Com’è?', dd ? `Finito a ${fmtTime(dd)}, ideale ${fmtTime(recipe.finishWindow[0])}–${fmtTime(recipe.finishWindow[1])}. Assaggia tiepido.` : 'Assaggia tiepido: si sente meglio.');
   $$('#tastes button').forEach((b) => b.classList.remove('active'));
   if (scene.state.serverMl < 50) animate(scene.state, { serverMl: recipe.water - recipe.coffee * 2, slurryMl: 0, duration: 1500 });
   scene.state.dripAmount = 0;
   scene.state.pourAmount = 0;
   scene.setDisplay(recipe.water, dd ? fmtTime(dd) : '');
-}
-
-function bindDone() {
-  $('#tastes').addEventListener('click', (e) => {
-    const b = (e.target as HTMLElement).closest<HTMLElement>('button');
-    if (!b) return;
-    $$('#tastes button').forEach((x) => x.classList.toggle('active', x === b));
-    const tips = diagnose(b.dataset.taste as Taste, brew.drawdown, recipe);
-    const ul = $('#advice');
-    ul.innerHTML = tips.map((t) => `<li>${t}</li>`).join('');
-    animate($$('li', ul), { opacity: [0, 1], translateX: [-14, 0], delay: stagger(90), duration: 600, ease: 'outExpo' });
-    if (b.dataset.taste === 'perfect') confetti(b);
-  });
+  dock('Un’altra tazza', () => go('setup'));
+  animate('#tag-taste button', { opacity: [0, 1], scale: [0.8, 1], delay: stagger(60, { start: 700 }), duration: 500, ease: 'outBack' });
 }
 
 function confetti(origin: HTMLElement) {
@@ -561,7 +557,6 @@ function confetti(origin: HTMLElement) {
   });
 }
 
-// ————————————————————— wake lock —————————————————————
 async function requestWakeLock() {
   try {
     const nav = navigator as Navigator & { wakeLock?: { request(t: 'screen'): Promise<{ release(): Promise<void> }> } };

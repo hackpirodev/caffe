@@ -28,7 +28,10 @@ export function lazyScene(canvas: HTMLCanvasElement): BrewScene {
     const { BrewScene } = await import('./scene');
     const s = new BrewScene(canvas);
     await s.ready;
+    // porta nella scena vera quanto deciso prima del caricamento (filtro, caffè, ...)
+    Object.assign(s.state, state);
     real = s;
+    if (import.meta.env.DEV) (window as unknown as { __scene: BrewScene }).__scene = s;
     if (pending.panel !== undefined) s.setPanelOpen(pending.panel);
     if (pending.stage) s.setStage(pending.stage);
     canvas.classList.add('ready');
@@ -50,6 +53,7 @@ export function lazyScene(canvas: HTMLCanvasElement): BrewScene {
       if (prop === 'state') return state;
       if (prop === 'setStage') return (s: Stage) => { pending.stage = s; };
       if (prop === 'setPanelOpen') return (o: boolean) => { pending.panel = o; };
+      if (prop === 'pick' || prop === 'toScreen') return () => null;
       return () => Promise.resolve();
     },
   });

@@ -21,136 +21,95 @@ import '../styles/app.css';
   </head>
   <body>
     <div class="app" id="app">
-    <canvas id="scene" aria-hidden="true"></canvas>
-    <div class="vignette" aria-hidden="true"></div>
+      <canvas id="scene" aria-label="Scena 3D: tocca gli oggetti per interagire"></canvas>
+      <div class="scrim" aria-hidden="true"></div>
 
-    <header class="topbar">
-      <button class="brand" data-go="intro" aria-label="Fioritura, torna all'inizio">
-        <svg viewBox="0 0 32 32" width="26" height="26" aria-hidden="true"><path d="M4 7h24l-9 15h-6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M11 25h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        <span>Fioritura</span>
-      </button>
-      <div class="toggles">
-        <button id="t-sound" class="chip on" aria-pressed="true" aria-label="Suoni" title="Suoni">♪</button>
-        <button id="t-voice" class="chip" aria-pressed="false" title="Guida vocale">Voce</button>
+      <header class="topbar">
+        <button class="brand" data-go="intro" aria-label="Fioritura, torna all'inizio">
+          <svg viewBox="0 0 32 32" width="24" height="24" aria-hidden="true"><path d="M4 7h24l-9 15h-6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M11 25h10" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+          <span>Fioritura</span>
+        </button>
+        <div class="toggles">
+          <button id="t-sound" class="chip on" aria-pressed="true" aria-label="Suoni" title="Suoni">♪</button>
+          <button id="t-voice" class="chip" aria-pressed="false" title="Guida vocale">Voce</button>
+        </div>
+        <ol class="progress" id="progress" aria-label="Avanzamento"></ol>
+      </header>
+
+      <div class="caption" id="caption" aria-live="polite">
+        <p class="cap-step" id="cap-step"></p>
+        <h1 class="cap-title" id="cap-title">Il V60, fatto bene.</h1>
+        <p class="cap-text" id="cap-text">Tu versi, io ti dico quanto e quando.</p>
       </div>
-      <nav class="steps" id="steps" aria-label="Passaggi"></nav>
-    </header>
 
-    <!-- INTRO -->
-    <section class="hero screen" data-screen="intro">
-      <h1 class="hero-title">Il V60,<br />fatto bene.</h1>
-      <p class="hero-sub">Tu versi, io ti dico quanto e quando. Ricette di Hoffmann e Kasuya.</p>
-      <div class="hero-cta">
-        <button class="btn primary" data-go="setup">Inizia</button>
-        <span class="hero-meta">Circa 6 minuti</span>
-      </div>
-    </section>
+      <!-- elementi agganciati agli oggetti 3D (posizionati a ogni frame) -->
+      <div class="tags" id="tags">
+        <button class="hotspot" id="hs" data-anchor="dripper" hidden>
+          <i class="ring" aria-hidden="true"></i><span class="hs-label" id="hs-label">Inizia</span>
+        </button>
 
-    <aside class="panel" id="panel">
-      <!-- SETUP -->
-      <section class="screen" data-screen="setup">
-        <h2 class="title">Che caffè fai?</h2>
-        <div class="methods" id="methods">
-          <button class="method" data-method="hoffmann">
-            <span class="m-name">Hoffmann</span>
-            <span class="m-tag">Pulito e dolce</span>
-          </button>
-          <button class="method" data-method="kasuya">
-            <span class="m-name">Kasuya 4:6</span>
-            <span class="m-tag">Scegli gusto e corpo</span>
-          </button>
-        </div>
-
-        <div class="field">
-          <label>Caffè</label>
-          <div class="stepper">
-            <button data-dose="-1" aria-label="Meno caffè">−</button>
-            <output id="dose">15</output><small>g</small>
-            <button data-dose="1" aria-label="Più caffè">+</button>
+        <div class="tag" data-anchor="dripper" data-place="above" data-show="setup" id="tag-method">
+          <div class="seg" data-opt="method">
+            <button data-v="hoffmann">Hoffmann</button><button data-v="kasuya">Kasuya 4:6</button>
           </div>
-        </div>
-
-        <div class="field">
-          <label>Tostatura</label>
-          <div class="seg" data-opt="roast">
-            <button data-v="light">Chiara</button><button data-v="medium">Media</button><button data-v="dark">Scura</button>
-          </div>
-        </div>
-
-        <div class="kasuya-only">
-          <div class="field">
-            <label>Gusto</label>
-            <div class="seg" data-opt="balance">
+          <div class="kasuya-only">
+            <div class="seg small" data-opt="balance" aria-label="Gusto">
               <button data-v="sweet">Dolce</button><button data-v="balanced">Pari</button><button data-v="bright">Acido</button>
             </div>
-          </div>
-          <div class="field">
-            <label>Corpo</label>
-            <div class="seg" data-opt="strength">
+            <div class="seg small" data-opt="strength" aria-label="Corpo">
               <button data-v="light">Leggero</button><button data-v="standard">Medio</button><button data-v="strong">Pieno</button>
             </div>
           </div>
         </div>
 
-        <div class="summary" id="summary"></div>
-        <div class="actions"><button class="btn primary" data-go="prep">Prepara</button></div>
-      </section>
-
-      <!-- PREP -->
-      <section class="screen" data-screen="prep">
-        <h2 class="title">Prepara</h2>
-        <ol class="tasks" id="tasks">
-          <li><button class="task" data-task="heat"><i class="tick"></i><span><b>Scalda l'acqua</b><small id="tk-heat"></small></span></button></li>
-          <li><button class="task" data-task="grind"><i class="tick"></i><span><b>Macina</b><small id="tk-grind"></small></span></button></li>
-          <li><button class="task" data-task="rinse"><i class="tick"></i><span><b>Sciacqua il filtro</b><small>Poi butta l'acqua</small></span></button></li>
-          <li><button class="task" data-task="dose"><i class="tick"></i><span><b>Caffè e tara</b><small id="tk-dose"></small></span></button></li>
-        </ol>
-        <p class="tip" id="task-tip" aria-live="polite"></p>
-        <div class="actions"><button class="btn primary" data-go="brew">Versa</button></div>
-      </section>
-
-      <!-- BREW -->
-      <section class="screen brew" data-screen="brew">
-        <div class="brew-top">
-          <span class="b-count" id="b-step-k"></span>
-          <span class="b-clock"><b id="b-time">0:00</b><span id="b-total"> / 3:30</span></span>
+        <div class="tag" data-anchor="scale" data-place="below" data-show="setup" id="tag-dose">
+          <div class="dose">
+            <button data-dose="-1" aria-label="Meno caffè">−</button>
+            <span><b id="dose">15</b> g caffè</span>
+            <button data-dose="1" aria-label="Più caffè">+</button>
+          </div>
+          <small id="dose-water">250 g acqua</small>
         </div>
-        <h3 class="b-step" id="b-step">Pronto</h3>
-        <div class="weight" aria-live="off"><b id="b-target">0</b><span>g</span></div>
+
+        <div class="tag" data-anchor="kettle" data-place="above" data-show="setup" id="tag-temp">
+          <span class="temp"><b id="temp">100</b> °C</span>
+          <div class="seg small" data-opt="roast" aria-label="Tostatura">
+            <button data-v="light">Chiara</button><button data-v="medium">Media</button><button data-v="dark">Scura</button>
+          </div>
+        </div>
+
+        <div class="tag" data-anchor="scale" data-place="below" data-show="done" id="tag-taste">
+          <div class="tastes" id="tastes">
+            <button data-taste="sour">Acido</button>
+            <button data-taste="bitter">Amaro</button>
+            <button data-taste="weak">Acquoso</button>
+            <button data-taste="strong">Forte</button>
+            <button data-taste="perfect" class="wide">Perfetto</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="drag-hint" id="drag-hint" aria-hidden="true"><i></i><span>Trascina per girare</span></div>
+
+      <!-- misura durante l'estrazione -->
+      <div class="brew-hud" id="brew-hud" hidden>
+        <div class="hud-row">
+          <div class="weight"><b id="b-target">0</b><span>g</span></div>
+          <div class="clock"><b id="b-time">0:00</b><span id="b-total">/ 3:30</span></div>
+        </div>
         <div class="pour-bar"><i id="b-bar"></i></div>
-        <p class="b-note" id="b-note"></p>
-
         <div class="timeline" id="timeline"><i class="playhead" id="playhead"></i></div>
-
         <p class="b-next" id="b-next"></p>
-        <div class="countdown" id="countdown" aria-live="assertive"></div>
+      </div>
 
-        <div class="actions">
-          <button class="btn ghost" id="b-reset" title="Ricomincia">↺</button>
-          <button class="btn primary grow" id="b-start">Inizia</button>
-          <button class="btn" id="b-finish" hidden>Finito</button>
-        </div>
-      </section>
+      <div class="dock" id="dock">
+        <button class="btn ghost" id="d-back" hidden aria-label="Indietro">←</button>
+        <button class="btn ghost" id="d-reset" hidden aria-label="Ricomincia">↺</button>
+        <button class="btn primary" id="d-main" hidden>Prepara</button>
+      </div>
 
-      <!-- DONE -->
-      <section class="screen" data-screen="done">
-        <h2 class="title">Com'è?</h2>
-        <p class="hint" id="done-lead"></p>
-        <div class="tastes" id="tastes">
-          <button data-taste="sour"><i>🍋</i>Acido</button>
-          <button data-taste="bitter"><i>🌰</i>Amaro</button>
-          <button data-taste="weak"><i>💧</i>Acquoso</button>
-          <button data-taste="strong"><i>🔥</i>Troppo forte</button>
-          <button data-taste="perfect" class="wide"><i>✨</i>Perfetto</button>
-        </div>
-        <ul class="advice" id="advice"></ul>
-        <div class="actions"><button class="btn primary" data-go="setup">Un'altra</button></div>
-      </section>
-    </aside>
-
-    <p class="hint-3d" id="hint3d">Trascina per ruotare</p>
+      <div class="countdown" id="countdown" aria-live="assertive" hidden></div>
     </div>
-
     <script>
       import { initApp } from '../lib/app';
       initApp();

@@ -7,7 +7,9 @@ import { createKettle, type KettleModel } from './models/kettle';
 import { animate, createTimeline } from 'animejs';
 import 'animejs/adapters/three';
 
-export type Stage = 'intro' | 'setup' | 'heat' | 'grind' | 'rinse' | 'dose' | 'brew' | 'done';
+export type Pickable = 'kettle' | 'dripper' | 'scale' | 'server';
+export type Anchor = Pickable | 'cone';
+export type Stage = 'intro' | 'setup' | 'heat' | 'grind' | 'rinse' | 'dose' | 'tare' | 'ready' | 'brew' | 'done';
 
 // ——— Geometria di riferimento (unità ≈ cm) ———
 const SERVER_H = 9.6;
@@ -153,15 +155,15 @@ export class BrewScene {
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.localClippingEnabled = true;
 
-    this.camera = new THREE.PerspectiveCamera(34, 1, 0.1, 400);
+    this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 500);
     this.camera.position.set(34, 30, 46);
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.target.set(0, 11, 0);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
     this.controls.enablePan = false;
-    this.controls.minDistance = 18;
-    this.controls.maxDistance = 80;
+    this.controls.minDistance = 14;
+    this.controls.maxDistance = 170;
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
     this.resize();
@@ -235,7 +237,7 @@ export class BrewScene {
     table.receiveShadow = true;
     this.scene.add(table);
     // vignetta morbida sul tavolo
-    const fog = new THREE.Fog(0x120d0a, 70, 160);
+    const fog = new THREE.Fog(0x120d0a, 130, 260);
     this.scene.fog = fog;
   }
 
@@ -299,7 +301,7 @@ export class BrewScene {
     g.add(this.serverLiquid);
     this.serverLiquidTop = new THREE.Mesh(
       new THREE.CircleGeometry(1, 64),
-      new THREE.MeshPhysicalMaterial({ color: 0x3a1606, roughness: 0.05, metalness: 0.0, clearcoat: 1, envMapIntensity: 1.4 }),
+      new THREE.MeshPhysicalMaterial({ color: 0x3a1606, roughness: 0.15, metalness: 0.0, clearcoat: 0.4, envMapIntensity: 0.45 }),
     );
     this.serverLiquidTop.rotation.x = -Math.PI / 2;
     g.add(this.serverLiquidTop);
@@ -446,10 +448,15 @@ export class BrewScene {
   private camTween?: ReturnType<typeof animate>[];
   private flyTo(pos: [number, number, number], target: [number, number, number], duration = 2200) {
     this.camTween?.forEach((a) => a.pause());
-    const tgt = this.controls.target;
+    const c = this.camera.position, tg = this.controls.target;
+    // numeri semplici animati, applicati a camera e target a ogni update
+    const o = { px: c.x, py: c.y, pz: c.z, tx: tg.x, ty: tg.y, tz: tg.z };
     this.camTween = [
-      animate(this.camera, { x: pos[0], y: pos[1], z: pos[2], duration, ease: 'inOutCubic' }),
-      animate(tgt, { x: target[0], y: target[1], z: target[2], duration, ease: 'inOutCubic' }),
+      animate(o, {
+        px: pos[0], py: pos[1], pz: pos[2], tx: target[0], ty: target[1], tz: target[2],
+        duration, ease: 'inOutCubic',
+        onUpdate: () => { c.set(o.px, o.py, o.pz); tg.set(o.tx, o.ty, o.tz); },
+      }),
     ];
   }
 
@@ -467,14 +474,16 @@ export class BrewScene {
 
   // direzione di vista, punto guardato e raggio del soggetto da inquadrare (cm)
   private camPoses: Record<Stage, { dir: [number, number, number]; target: [number, number, number]; r: number }> = {
-    intro: { dir: [0.45, 0.42, 1], target: [9, 11, -1], r: 25 },
-    setup: { dir: [-0.5, 0.45, 1], target: [8, 11, -1], r: 21 },
-    heat: { dir: [0.75, 0.35, 1], target: [18, 8, -5], r: 12.5 },
-    grind: { dir: [0.15, 1.6, 0.6], target: [0, 19, 0], r: 7.5 },
-    rinse: { dir: [0.4, 0.8, 1], target: [2, 19, 0], r: 11 },
-    dose: { dir: [0.2, 1.4, 0.7], target: [0, 19, 0], r: 8 },
-    brew: { dir: [0.35, 0.35, 1], target: [6, 19, 0], r: 17 },
-    done: { dir: [0.2, 0.25, 1], target: [0, 6, 0], r: 9 },
+    intro: { dir: [0.2, 0.42, 1], target: [10, 10, -2], r: 23 },
+    setup: { dir: [0.05, 0.4, 1], target: [10, 9, -2], r: 19 },
+    heat: { dir: [0.75, 0.3, 1], target: [19, 8, -5], r: 11 },
+    grind: { dir: [0.15, 1.4, 0.7], target: [0, 19, 0], r: 8 },
+    rinse: { dir: [0.4, 0.8, 1], target: [1, 18, 0], r: 10 },
+    dose: { dir: [0.15, 1.4, 0.7], target: [0, 19, 0], r: 8 },
+    tare: { dir: [0.15, 0.55, 1], target: [0, 4, 3], r: 9.5 },
+    ready: { dir: [0.05, 0.4, 1], target: [10, 10, -2], r: 21 },
+    brew: { dir: [0.35, 0.3, 1], target: [6, 15, 0], r: 17 },
+    done: { dir: [0.2, 0.45, 1], target: [0, 9, 0], r: 13 },
   };
 
   private poseFor(stage: Stage): [[number, number, number], [number, number, number]] {
@@ -482,7 +491,8 @@ export class BrewScene {
     const v = Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2));
     const h = v * this.camera.aspect;
     // solo la parte alta (~45%) dello schermo è libera dal foglio
-    const dist = Math.max(r / h, r / (v * 0.5)) * 1.05;
+    // in alto la didascalia, in basso i comandi: resta libero ~70% dell'altezza
+    const dist = Math.max(r / h, r / (v * 0.7)) * 1.05;
     const d = new THREE.Vector3(...dir).normalize().multiplyScalar(dist);
     return [[target[0] + d.x, target[1] + d.y, target[2] + d.z], target];
   }
@@ -499,9 +509,8 @@ export class BrewScene {
     if (stage === 'brew') this.moveKettle('pour');
     else this.moveKettle(stage === 'heat' ? 'heat' : 'rest');
 
-    if (stage === 'intro' || stage === 'setup' || stage === 'heat' || stage === 'grind') {
-      if (prev === 'done' || prev === 'brew' || prev === 'dose' || prev === 'rinse') this.resetBrew();
-    }
+    // nuova tazza: si torna alla ricetta da una fase avanzata
+    if ((stage === 'intro' || stage === 'setup') && !['intro', 'setup', 'heat'].includes(prev)) this.resetBrew();
     if (stage === 'done') animate(this.state, { steamServer: 1, duration: 2000 });
   }
 
@@ -597,6 +606,68 @@ export class BrewScene {
     animate(this.serverGroup, { y: [SCALE_TOP, SCALE_TOP - 0.08, SCALE_TOP], duration: 500, ease: 'outElastic' });
   }
 
+  // ————————————————————————— interazione —————————————————————————
+  private raycaster = new THREE.Raycaster();
+  private ndc = new THREE.Vector2();
+
+  private pickRoots(): [Pickable, THREE.Object3D][] {
+    return [
+      ['kettle', this.kettle], ['kettle', this.kettleM.base], ['dripper', this.dripper],
+      ['scale', this.scaleM.group], ['server', this.serverGroup],
+    ];
+  }
+
+  /** oggetto toccato alle coordinate client, o null */
+  pick(clientX: number, clientY: number): Pickable | null {
+    const r = this.canvas.getBoundingClientRect();
+    this.ndc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+    this.raycaster.setFromCamera(this.ndc, this.camera);
+    let best: { d: number; name: Pickable } | null = null;
+    for (const [name, root] of this.pickRoots()) {
+      const hit = this.raycaster.intersectObject(root, true).find((h) => h.object.visible);
+      if (hit && (!best || hit.distance < best.d)) best = { d: hit.distance, name };
+    }
+    return best?.name ?? null;
+  }
+
+  private anchorWorld(name: Anchor, out: THREE.Vector3): THREE.Vector3 {
+    switch (name) {
+      case 'dripper': return out.set(0, CONE_Y1 + 2.2, 0);
+      case 'cone': return out.set(0, CONE_Y1 - 1, 0);
+      case 'scale': return out.set(0, SCALE_TOP + 0.2, 7.2);
+      case 'server': return out.set(0, SCALE_TOP + SERVER_H * 0.55, 4.5);
+      case 'kettle': {
+        const o = this.kettleM.tipOffset;
+        return this.kettle.localToWorld(out.set(-o.x, -o.y + 12.5, -o.z));
+      }
+    }
+  }
+
+  /** posizione su schermo (px, relativa al canvas) di un punto della scena */
+  toScreen(name: Anchor): { x: number; y: number } | null {
+    const v = this.anchorWorld(name, this.tmpA).project(this.camera);
+    if (v.z > 1) return null;
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    return { x: ((v.x + 1) / 2) * w, y: ((1 - v.y) / 2) * h };
+  }
+  private tmpA = new THREE.Vector3();
+
+  /** piccolo rimbalzo dell'oggetto toccato */
+  poke(name: Pickable) {
+    const root = name === 'kettle' ? this.kettleM.base : name === 'dripper' ? this.v60.group : name === 'scale' ? this.scaleM.group : this.serverGroup;
+    animate(root, { scale: [1, 1.05, 1], duration: 500, ease: 'outElastic(1, .5)' });
+    if (name === 'kettle') animate(this.kettle, { scale: [1, 1.05, 1], duration: 500, ease: 'outElastic(1, .5)' });
+  }
+
+  setControlsEnabled(on: boolean) {
+    this.controls.enabled = on;
+  }
+
+  private frameCbs: (() => void)[] = [];
+  onFrame(cb: () => void) {
+    this.frameCbs.push(cb);
+  }
+
   // ————————————————————————— loop —————————————————————————
   private tmpM = new THREE.Matrix4();
   private tmpQ = new THREE.Quaternion();
@@ -645,6 +716,7 @@ export class BrewScene {
     this.bubbles.instanceMatrix.needsUpdate = true;
 
     // filtro bagnato
+    if (s.filterIn > 0 && !this.filter.visible) { this.filter.visible = true; this.filter.position.y = 0; this.filter.rotation.y = 0; }
     this.v60.setFilterWet(s.filterWet);
     this.v60.update?.(dt, t);
     this.scaleM.update?.(dt, t);
@@ -714,8 +786,8 @@ export class BrewScene {
         base.y + life * 9,
         base.z + Math.cos(t * 0.5 + seed * 10) * (0.5 + life * 1.5),
       );
-      sp.scale.setScalar(2 + life * 6);
-      (sp.material as THREE.SpriteMaterial).opacity = Math.sin(life * Math.PI) * 0.22 * amt;
+      sp.scale.setScalar((2 + life * 6) * (src === 1 ? 0.6 : 1));
+      (sp.material as THREE.SpriteMaterial).opacity = Math.sin(life * Math.PI) * (src === 1 ? 0.12 : 0.22) * amt;
     }
 
     // particelle di macinato
@@ -748,13 +820,14 @@ export class BrewScene {
     }
 
     this.renderer.render(this.scene, this.camera);
+    for (const cb of this.frameCbs) cb();
   }
   private groundsDirty = true;
 
   /** sposta il centro dell'inquadratura quando il pannello UI è aperto */
-  private offset = { k: -1 };
+  private offset = { k: 0 };
   setPanelOpen(open: boolean) {
-    animate(this.offset, { k: open ? 1 : -1, duration: 1100, ease: 'inOutCubic', onUpdate: () => this.applyOffset() });
+    animate(this.offset, { k: open ? 0 : 0, duration: 1100, ease: 'inOutCubic', onUpdate: () => this.applyOffset() });
   }
   private applyOffset() {
     const w = this.canvas.clientWidth || window.innerWidth;
