@@ -238,6 +238,11 @@ export class BrewScene {
     this.scaleM.setDisplay(grams, time, label);
   }
 
+  /** temperatura del bollitore, all'istante (stato derivato dal flow) */
+  setKettleTemp(c: number) {
+    this.kettleM.setTemperature(c);
+  }
+
   /** il display della base del bollitore sale fino alla temperatura target */
   heatTo(c: number) {
     const o = { c: 22 };
@@ -439,7 +444,6 @@ export class BrewScene {
 
 
   setStage(stage: Stage) {
-    const prev = this.stage;
     this.stage = stage;
     const [p, t] = this.poseFor(stage);
     this.flyTo(p, t);
@@ -449,8 +453,6 @@ export class BrewScene {
     if (stage === 'brew') this.moveKettle('pour');
     else this.moveKettle(stage === 'heat' ? 'heat' : 'rest');
 
-    // nuova tazza: si torna alla ricetta da una fase avanzata
-    if ((stage === 'intro' || stage === 'setup') && !['intro', 'setup', 'heat'].includes(prev)) this.resetBrew();
     if (stage === 'done') animate(this.state, { steamServer: 1, duration: 2000 });
   }
 
@@ -473,6 +475,11 @@ export class BrewScene {
    * niente più filtro che cade mentre il bollitore versa.
    */
   settle(o: { filter?: boolean; wet?: number; bed?: number }) {
+    if (o.filter === false) {
+      this.filter.visible = false;
+      this.filter.position.y = 14;
+      this.state.filterIn = 0;
+    }
     this.prepAnims.forEach((a) => a.pause());
     this.prepAnims = [];
     clearInterval(this.groundsSpawn);

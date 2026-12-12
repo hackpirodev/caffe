@@ -1,42 +1,41 @@
 import { animate, splitText, stagger } from 'animejs';
-import type { Anchor, BrewScene, Pickable, Stage } from './scene';
+import type { Anchor, BrewScene, Pickable } from './scene';
 import { bedFractionFor, lazyScene } from './lazy-scene';
 import {
   buildRecipe, currentPourIndex, diagnose, fmtTime, isPouring, METHODS, targetAt,
   type Recipe, type RecipeOptions, type Taste,
 } from './recipes';
+import {
+  nextStep, phaseIndex, PHASES, PREP_STEPS, READY_SET, setStateAfter, setStateBefore, step,
+  type Screen, type SetState, type StepId,
+} from './flow';
 import { beep, speak, setSound, setVoice, soundOn, voiceOn } from './audio';
 
 const $ = <T extends HTMLElement = HTMLElement>(s: string, root: ParentNode = document) => root.querySelector(s) as T;
 const $$ = <T extends HTMLElement = HTMLElement>(s: string, root: ParentNode = document) => [...root.querySelectorAll(s)] as T[];
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-// L'interfaccia è la scena: si avanza toccando gli oggetti.
-type Screen = 'intro' | 'setup' | 'prep' | 'brew' | 'done';
-type Task = 'heat' | 'rinse' | 'dose' | 'tare';
-const TASKS: { id: Task; on: Pickable; stage: Stage; label: string; title: string; text: () => string }[] = [
-  { id: 'heat', on: 'kettle', stage: 'heat', label: 'Scalda', title: 'Scalda l’acqua', text: () => `${recipe.water + 200} ml a ${recipe.tempC} °C. Tocca il bollitore.` },
-  { id: 'rinse', on: 'dripper', stage: 'rinse', label: 'Filtro', title: 'Sciacqua il filtro', text: () => 'Bagna la carta e butta l’acqua. Tocca il dripper.' },
-  { id: 'dose', on: 'dripper', stage: 'dose', label: 'Caffè', title: `Macina e versa`, text: () => `${recipe.coffee} g, ${recipe.grind.toLowerCase()}. ${recipe.grindHint} Tocca il dripper.` },
-  { id: 'tare', on: 'scale', stage: 'tare', label: 'Tara', title: 'Tara a zero', text: () => 'Tutto sulla bilancia. Tocca la bilancia.' },
-];
-const PROGRESS: Screen[] = ['setup', 'prep', 'brew', 'done'];
+// L'interfaccia è la scena: si avanza toccando gli oggetti. I passi e i loro effetti
+// sull'attrezzatura stanno in flow.ts (unica fonte di verità).
 
 const STORE = 'fioritura:v1';
 const defaults: RecipeOptions = { method: 'hoffmann', coffee: 15, roast: 'light', balance: 'balanced', strength: 'standard' };
 let opts: RecipeOptions = { ...defaults, ...(JSON.parse(localStorage.getItem(STORE) || '{}') as Partial<RecipeOptions>) };
 let recipe: Recipe = buildRecipe(opts);
 let scene: BrewScene;
+let current: StepId = 'intro';
+/** schermata del passo corrente (derivata da flow.ts) */
 let screen: Screen = 'intro';
-let taskIdx = 0;
+/** un'animazione di passo è in corso: tocchi e "Già fatto" ignorati */
 let busy = false;
-/** cambia ogni volta che si esce da Prepara: le animazioni vecchie non fanno più avanzare i passi */
-let prepGen = 0;
+/** cresce a ogni cambio di passo: un'animazione finita in ritardo non può più far avanzare */
+let nav = 0;
 let wakeLock: { release(): Promise<void> } | null = null;
 
 export function initApp() {
-  scene = lazyScene($<HTMLCanvasElement>('#scene'));
-  $('#progress').innerHTML = PROGRESS.map((s) => `<li data-p="${s}"></li>`).join('');
+  // a 3D pronto, la scena prende lo stato del passo corrente
+  scene = lazyScene($<HTMLCanvasElement>('#scene'), () => applySet(setStateBefore(current)));
+  $('#progress').innerHTML = PHASES.map((s) => `<li data-p="${s}"></li>`).join('');
   bindScenePointer();
   bindTags();
   bindDock();
@@ -47,24 +46,38 @@ export function initApp() {
   if (import.meta.env.DEV) devJump();
 }
 
-/** solo sviluppo: #go=brew&t=70 salta direttamente a una fase */
+/** solo sviluppo: #go=brew&t=70 salta direttamente a un passo */
 function devJump() {
   const q = new URLSearchParams(location.hash.slice(1));
-  const s = q.get('go') as Screen | null;
-  if (!s) return;
-  go(s);
+  const id = q.get('go') as StepId | 'prep' | null;
+  if (!id) return;
+  go(id === 'prep' ? 'heat' : id);
   const t = Number(q.get('t'));
-  if (s === 'brew' && t) setTimeout(() => { brew.started = brew.running = true; brew.t = t; brew.last = performance.now(); loop(); }, 1500);
+  if (id === 'brew' && t) setTimeout(() => { brew.started = brew.running = true; brew.t = t; brew.last = performance.now(); hotspot(null); loop(); }, 1500);
+}
+
+// ————————————————————— stato dell'attrezzatura (derivato dal flow) —————————————————————
+/** porta la scena (vera o in caricamento) allo stato del set, all'istante */
+function applySet(s: SetState) {
+  const filter = s.filter !== 'none';
+  scene.settle({ filter, wet: s.filter === 'wet' ? 1 : 0, bed: s.coffee ? bedFractionFor(recipe.coffee) : 0.0001 });
+  scene.state.filterIn = filter ? 1 : 0;
+  scene.state.filterWet = s.filter === 'wet' ? 1 : 0;
+  scene.state.bed = s.coffee ? bedFractionFor(recipe.coffee) : 0.0001;
+  scene.setKettleTemp(s.heated ? recipe.tempC : 22);
+  if (screen === 'setup') scene.setDisplay(recipe.coffee, '', 'g');
+  else if (s.tared) scene.setDisplay(0, 'TARE');
+  else scene.setDisplay(s.coffee ? recipe.coffee : 0, '');
 }
 
 // ————————————————————— didascalia e hotspot —————————————————————
-function caption(title: string, text = '', step = '', reveal = true) {
+function caption(title: string, text = '', stepLabel = '', reveal = true) {
   const t = $('#cap-title');
   const changed = t.dataset.text !== title;
   t.dataset.text = title;
   t.textContent = title;
   $('#cap-text').textContent = text;
-  $('#cap-step').textContent = step;
+  $('#cap-step').textContent = stepLabel;
   if (reveal && changed) {
     const { chars } = splitText(t, { chars: true });
     animate(chars, { opacity: [0, 1], translateY: ['0.5em', 0], delay: stagger(12), duration: 550, ease: 'outExpo' });
@@ -91,9 +104,10 @@ function placeTags() {
   const W = app.clientWidth;
   const H = app.clientHeight;
   const top = app.getBoundingClientRect().top;
-  // niente sovrapposizioni con la didascalia (in alto) e con i comandi (in basso)
-  const minY = $('#caption').getBoundingClientRect().bottom - top + 12;
-  const maxY = H - (screen === 'brew' ? 250 : 92);
+  // niente sovrapposizioni con la didascalia, il badge del prossimo passo (in alto) e i comandi (in basso)
+  const un = $('#up-next');
+  const minY = Math.max($('#caption').getBoundingClientRect().bottom, un.hidden ? 0 : un.getBoundingClientRect().bottom) - top + 12;
+  const maxY = H - (screen === 'brew' ? 230 : 92);
   for (const el of $$('#tags > [data-anchor]')) {
     if (el.hidden) continue;
     const p = scene.toScreen(el.dataset.anchor as Anchor) as { x: number; y: number } | null;
@@ -110,61 +124,110 @@ function placeTags() {
   requestAnimationFrame(placeTags);
 }
 
-// ————————————————————— navigazione —————————————————————
-function go(next: Screen) {
-  if (screen === 'brew' && next !== 'brew') stopBrew(false);
-  if (screen === 'prep' && next !== 'prep') {
-    prepGen++;
-    if (busy) { scene.settle({}); busy = false; }
-  }
+// ————————————————————— navigazione: un solo punto d'ingresso —————————————————————
+function go(id: StepId) {
+  const def = step(id);
+  if (screen === 'brew' && def.screen !== 'brew') stopBrew(false);
+  // qualunque animazione di passo ancora in corso si ferma qui: lo stato lo decide il flow
+  nav++;
+  if (busy) busy = false;
   const from = screen;
-  screen = next;
-  document.body.dataset.stage = next;
-  const pi = PROGRESS.indexOf(next);
+  current = id;
+  screen = def.screen;
+  document.body.dataset.stage = screen;
+  const pi = phaseIndex(id);
   $$('#progress li').forEach((li, i) => { li.classList.toggle('done', i < pi); li.classList.toggle('active', i === pi); });
-  $$('#tags .tag').forEach((t) => { t.hidden = t.dataset.show !== next; });
-  $('#brew-hud').hidden = next !== 'brew';
+  $$('#tags .tag').forEach((t) => { t.hidden = t.dataset.show !== screen; });
+  $('#brew-hud').hidden = screen !== 'brew';
   $('#drag-hint').hidden = true;
-  dock(null);
 
-  if (next === 'intro') {
-    scene.setStage('intro');
-    caption('Il V60, fatto bene.', 'Tu versi, io ti dico quanto e quando. Ricette di Hoffmann e Kasuya.');
-    hotspot('dripper', 'Tocca per iniziare');
+  scene.setStage(def.stage);
+  applySet(setStateBefore(id));
+
+  const n = PREP_STEPS.findIndex((s) => s.id === id);
+  caption(def.title(recipe), def.text(recipe), n >= 0 ? `${n + 1} di ${PREP_STEPS.length}` : '');
+  hotspot(def.target, def.hotspot);
+
+  if (screen === 'intro') {
+    dock(null);
     setTimeout(showDragHint, 2600);
-  }
-  if (next === 'setup') {
-    if (from !== 'intro') taskIdx = 0;
-    scene.setStage('setup');
-    scene.setDisplay(opts.coffee, '', 'g');
-    caption('La tua ricetta', 'Scegli il metodo. Trascina sulla bilancia per cambiare la dose.', '', true);
+  } else if (screen === 'setup') {
+    dock('Prepara', () => go(nextStep('setup')!.id));
+    if (from !== 'setup') animate($$('#tags .tag:not([hidden])'), { opacity: [0, 1], scale: [0.9, 1], delay: stagger(90, { start: 500 }), duration: 600, ease: 'outBack' });
+  } else if (screen === 'prep') {
+    if (def.skippable) {
+      dock('Già fatto', () => completeStep(id, false), { back: true });
+      $('#d-main').classList.add('quiet');
+    } else dock(null, undefined, { back: true });
+  } else if (screen === 'brew') enterBrew();
+  else if (screen === 'done') showDone();
+}
+
+/** un passo è stato compiuto: con l'animazione (tocco sull'oggetto) o subito ("Già fatto") */
+async function completeStep(id: StepId, animated: boolean) {
+  if (busy || id !== current) return;
+  const myNav = nav;
+  const next = nextStep(id);
+  if (!next) return;
+  if (animated) {
+    busy = true;
     hotspot(null);
-    dock('Prepara', () => go('prep'));
-    animate($$('#tags .tag:not([hidden])'), { opacity: [0, 1], scale: [0.9, 1], delay: stagger(90, { start: 500 }), duration: 600, ease: 'outBack' });
+    dock(null);
+    await playStep(id);
+    // nel frattempo si è navigato altrove: l'animazione non decide più nulla
+    if (myNav !== nav) return;
+    busy = false;
+    beep(990, 0.06);
+  } else {
+    applySet(setStateAfter(id));
   }
-  if (next === 'prep') { taskIdx = 0; showTask(); }
-  if (next === 'brew') enterBrew();
-  if (next === 'done') showDone();
+  go(next.id);
+}
+
+/** animazione del passo; alla fine la scena coincide con setStateAfter(id) */
+async function playStep(id: StepId) {
+  if (id === 'heat') {
+    scene.heatTo(recipe.tempC);
+    await wait(3000);
+  } else if (id === 'rinse') {
+    await scene.placeFilter();
+    await scene.rinseFilter();
+  } else if (id === 'dose') {
+    if (scene.state.filterIn < 1) { await scene.placeFilter(); scene.state.filterWet = 1; }
+    const o = { g: 0 };
+    animate(o, { g: recipe.coffee, duration: 3000, delay: 400, ease: 'outCubic', onUpdate: () => scene.setDisplay(o.g) });
+    await scene.addGrounds(bedFractionFor(recipe.coffee));
+  } else if (id === 'tare') {
+    scene.pressScale('tare');
+    scene.pulseScale();
+    scene.setDisplay(0, 'TARE');
+    await wait(900);
+  }
 }
 
 function dock(label: string | null, action?: () => void, opt: { back?: boolean; reset?: boolean } = {}) {
-  const main = $('#d-main');
+  const main = $<HTMLButtonElement>('#d-main');
   main.classList.remove('quiet');
   main.hidden = !label;
   if (label) main.textContent = label;
   mainAction = action ?? null;
   $('#d-back').hidden = !opt.back;
   $('#d-reset').hidden = !opt.reset;
+  // il bottone resta nello stesso punto tra un passo e l'altro: blocca il doppio tocco
+  main.disabled = true;
+  dockUnlock = performance.now() + 450;
+  setTimeout(() => { main.disabled = false; }, 450);
 }
 let mainAction: (() => void) | null = null;
+let dockUnlock = 0;
 
 function bindDock() {
-  $('#d-main').addEventListener('click', () => mainAction?.());
+  $('#d-main').addEventListener('click', () => { if (performance.now() >= dockUnlock && !busy) mainAction?.(); });
   $('#d-back').addEventListener('click', () => go('setup'));
   $('#d-reset').addEventListener('click', () => { stopBrew(false); enterBrew(); });
   document.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('[data-go]');
-    if (b) go(b.dataset.go as Screen);
+    if (b) go(b.dataset.go as StepId);
   });
   $('#hs').addEventListener('click', () => { if (hotspotTarget) onTap(hotspotTarget); });
 }
@@ -214,20 +277,17 @@ function hoverCursor(e: PointerEvent) {
 function onTap(hit: Pickable) {
   if (busy) return;
   scene.poke(hit);
-  if (screen === 'intro') { go('setup'); return; }
-  if (screen === 'prep') {
-    const task = TASKS[taskIdx];
-    if (task && hit === task.on) void runTask(task.id);
-    else if (!task && hit === 'kettle') go('brew');
-    else nudgeHotspot();
-    return;
-  }
+  const def = step(current);
   if (screen === 'brew') {
     if (!brew.started && (hit === 'kettle' || hit === 'dripper')) void startBrew();
     else if (brew.finishable && hit === 'dripper') finishBrew();
     return;
   }
+  if (def.target !== hit) { if (hotspotTarget) nudgeHotspot(); return; }
+  if (screen === 'intro' || id_isReady(current)) go(nextStep(current)!.id);
+  else if (screen === 'prep') void completeStep(current, true);
 }
+const id_isReady = (id: StepId) => id === 'ready';
 
 function nudgeHotspot() {
   animate('#hs', { scale: [1, 1.25, 1], duration: 600, ease: 'outElastic(1, .5)' });
@@ -298,69 +358,6 @@ function bindToggles() {
   sync();
 }
 
-// ————————————————————— preparazione: tocca gli oggetti in ordine —————————————————————
-function showTask() {
-  const task = TASKS[taskIdx];
-  if (!task) {
-    scene.setStage('ready');
-    caption('Tutto pronto', 'Tocca il bollitore quando sei pronto a versare.', '');
-    hotspot('kettle', 'Versa');
-    dock(null, undefined, { back: true });
-    return;
-  }
-  scene.setStage(task.stage);
-  caption(task.title, task.text(), `${taskIdx + 1} di ${TASKS.length}`);
-  hotspot(task.on, task.label);
-  dock('Già fatto', () => { skipTask(task.id); taskIdx++; showTask(); }, { back: true });
-  $('#d-main').classList.add('quiet');
-}
-
-/** porta la scena (vera o in caricamento) allo stato finale, all'istante */
-function settleScene(o: { filter?: boolean; wet?: number; bed?: number }) {
-  scene.settle(o);
-  if (o.filter) scene.state.filterIn = 1;
-  if (o.wet !== undefined) scene.state.filterWet = o.wet;
-  if (o.bed !== undefined) scene.state.bed = o.bed;
-}
-
-/** "Già fatto": il passo è stato fatto davvero, quindi la scena mostra il suo risultato */
-function skipTask(t: Task) {
-  if (t === 'heat') scene.heatTo(recipe.tempC);
-  if (t === 'rinse') settleScene({ filter: true, wet: 1 });
-  if (t === 'dose') settleScene({ filter: true, wet: 1, bed: bedFractionFor(recipe.coffee) });
-  if (t === 'tare') { settleScene({}); scene.setDisplay(0, 'TARE'); }
-}
-
-async function runTask(t: Task) {
-  const gen = prepGen;
-  busy = true;
-  hotspot(null);
-  dock(null);
-  if (t === 'heat') {
-    scene.heatTo(recipe.tempC);
-    await wait(3000);
-  } else if (t === 'rinse') {
-    await scene.placeFilter();
-    await scene.rinseFilter();
-  } else if (t === 'dose') {
-    if (scene.state.filterIn < 1) { await scene.placeFilter(); scene.state.filterWet = 1; }
-    const o = { g: 0 };
-    animate(o, { g: recipe.coffee, duration: 3000, delay: 400, ease: 'outCubic', onUpdate: () => scene.setDisplay(o.g) });
-    await scene.addGrounds(bedFractionFor(recipe.coffee));
-  } else {
-    scene.pressScale('tare');
-    scene.pulseScale();
-    scene.setDisplay(0, 'TARE');
-    await wait(900);
-  }
-  // nel frattempo l'utente è uscito da Prepara: niente avanzamento fantasma
-  if (gen !== prepGen || screen !== 'prep') return;
-  beep(990, 0.06);
-  busy = false;
-  taskIdx++;
-  showTask();
-}
-
 // ————————————————————— estrazione —————————————————————
 const brew = {
   running: false, started: false, finishable: false,
@@ -373,9 +370,8 @@ function enterBrew() {
   const lastWater = [...recipe.pours].reverse().find((p, i, a) => p.target > (a[i + 1]?.target ?? 0));
   brew.k = Math.min(0.12, Math.max(0.03, Math.log(40) / Math.max(20, recipe.finishAt - (lastWater?.end ?? 120))));
   scene.setStage('brew');
-  // caffè e filtro presenti anche se la preparazione è stata saltata
-  settleScene(scene.state.bed < 0.01 ? { filter: true, wet: 1, bed: bedFractionFor(recipe.coffee) } : { filter: true });
-  animate(scene.state, { slurryMl: 0, serverMl: 0, duration: 600 });
+  // per versare l'attrezzatura è pronta (stato dal flow), qualunque strada si sia fatta
+  applySet(READY_SET);
   scene.setDisplay(0, '0:00');
   document.body.classList.remove('pouring');
   $('#b-total').textContent = `/ ${fmtTime(recipe.finishAt)}`;
@@ -384,8 +380,9 @@ function enterBrew() {
   upNext(null);
   $<HTMLElement>('#b-bar').style.width = '0%';
   buildTimeline();
-  caption('Pronto a versare', 'Tocca il bollitore: partono 3 secondi, poi versa.', '');
-  hotspot('kettle', 'Via');
+  const def = step('brew');
+  caption(def.title(recipe), def.text(recipe), '');
+  hotspot(def.target, def.hotspot);
   dock(null, undefined, { back: true });
 }
 
@@ -534,9 +531,10 @@ function loop() {
 let upNextSec = -1;
 function upNext(label: string | null, title = '', left = 0) {
   const el = $('#up-next');
-  if (!label) { el.hidden = true; upNextSec = -1; return; }
+  if (!label) { el.hidden = true; upNextSec = -1; document.body.classList.remove('has-next'); return; }
   if (el.hidden) {
     el.hidden = false;
+    document.body.classList.add('has-next');
     animate(el, { opacity: [0, 1], translateY: [-8, 0], duration: 500, ease: 'outExpo' });
   }
   const sec = Math.max(0, Math.ceil(left));

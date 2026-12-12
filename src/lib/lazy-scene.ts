@@ -16,7 +16,7 @@ export const bedFractionFor = (grams: number) => Math.min(0.45, (grams * 2.3) / 
  * vengono caricati dopo il primo paint; fino ad allora le chiamate sono no-op
  * (stage e pannello vengono ricordati e applicati al caricamento).
  */
-export function lazyScene(canvas: HTMLCanvasElement): BrewScene {
+export function lazyScene(canvas: HTMLCanvasElement, onReady?: () => void): BrewScene {
   let real: BrewScene | null = null;
   const pending: { stage?: Stage; panel?: boolean } = {};
   const state = {
@@ -35,6 +35,7 @@ export function lazyScene(canvas: HTMLCanvasElement): BrewScene {
     if (pending.panel !== undefined) s.setPanelOpen(pending.panel);
     if (pending.stage) s.setStage(pending.stage);
     canvas.classList.add('ready');
+    onReady?.();
   };
   const start = () => {
     const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
@@ -54,7 +55,7 @@ export function lazyScene(canvas: HTMLCanvasElement): BrewScene {
       if (prop === 'setStage') return (s: Stage) => { pending.stage = s; };
       if (prop === 'setPanelOpen') return (o: boolean) => { pending.panel = o; };
       if (prop === 'pick' || prop === 'toScreen') return () => null;
-      if (prop === 'settle' || prop === 'heatTo' || prop === 'setDisplay') return () => undefined;
+      if (prop === 'settle' || prop === 'heatTo' || prop === 'setDisplay' || prop === 'setKettleTemp') return () => undefined;
       return () => Promise.resolve();
     },
   });

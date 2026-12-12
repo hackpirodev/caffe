@@ -184,20 +184,21 @@ body.pouring .pour-bar i { background: var(--water); }
 .playhead { position: absolute; top: 0; bottom: 0; width: 2px; left: 0; z-index: 2; background: var(--porcelain); border-radius: 1px; }
 /* prossimo passaggio: in alto al centro, cresce d'importanza man mano che si avvicina */
 .up-next {
-  display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%;
-  margin: 16px auto 0; padding: 7px 20px 7px 7px; border-radius: 32px;
+  grid-column: 1 / -1; justify-self: end;
+  display: flex; align-items: center; gap: 10px; width: fit-content; max-width: 62%;
+  margin-top: 2px; padding: 6px 16px 6px 6px; border-radius: 30px;
   background: var(--glass); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--line); text-shadow: none;
   transition: background 0.35s, color 0.35s, border-color 0.35s;
 }
 .up-next b {
-  display: grid; place-items: center; min-width: 52px; height: 52px; padding: 0 8px; border-radius: 26px;
-  background: rgba(242, 239, 234, 0.12); font-size: 28px; font-weight: 800; letter-spacing: -0.03em;
+  display: grid; place-items: center; min-width: 46px; height: 46px; padding: 0 7px; border-radius: 23px;
+  background: rgba(242, 239, 234, 0.12); font-size: 25px; font-weight: 800; letter-spacing: -0.03em;
   font-variation-settings: 'wdth' 80; transition: background 0.35s, color 0.35s;
 }
 .up-next span { display: flex; flex-direction: column; min-width: 0; }
-.up-next small { font-size: 13px; color: var(--paper); }
-.up-next em { font-style: normal; font-size: 20px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.up-next small { font-size: 12px; color: var(--paper); }
+.up-next em { font-style: normal; font-size: 17px; font-weight: 700; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .up-next.soon { background: var(--porcelain); color: var(--roast); border-color: transparent; }
 .up-next.soon small { color: var(--muted); }
 .up-next.soon b { background: rgba(30, 21, 16, 0.08); }
@@ -236,3 +237,9 @@ body.pouring .pour-bar i { background: var(--water); }
 @media (prefers-reduced-motion: reduce) {
   .ring::before, .ring::after { animation: none; }
 }
+
+/* in versata: didascalia a sinistra, badge del prossimo passo a destra sotto la barra */
+body[data-stage='brew'] .caption { right: 20px; }
+body[data-stage='brew'] .cap-step { min-height: 0; }
+body[data-stage='brew'] .topbar { row-gap: 10px; }
+body.has-next .caption { padding-top: 64px; }
