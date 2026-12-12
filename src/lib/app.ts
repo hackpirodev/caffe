@@ -464,6 +464,7 @@ function loop() {
   brew.last = now;
   brew.t += dt;
   const t = brew.t;
+  scene.markActive();
 
   // simulazione visiva di cono e caraffa
   const target = targetAt(recipe, t);

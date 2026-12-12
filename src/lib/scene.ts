@@ -131,6 +131,7 @@ export class BrewScene {
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 500);
     this.camera.position.set(34, 30, 46);
     this.controls = new OrbitControls(this.camera, canvas);
+    for (const ev of ['pointerdown', 'pointermove', 'wheel'] as const) canvas.addEventListener(ev, () => this.markActive(), { passive: true });
     this.controls.target.set(0, 11, 0);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.06;
@@ -669,7 +670,29 @@ export class BrewScene {
   private tmpS = new THREE.Vector3();
   private tmpV = new THREE.Vector3();
 
+  /** segnala attività (tocchi, estrazione): la scena torna subito a 60 fps */
+  markActive() {
+    this.lastActive = performance.now();
+  }
+  private lastActive = 0;
+  private skipFrame = false;
+
+  /** c'è qualcosa in movimento che merita 60 fps? */
+  private isBusy(): boolean {
+    const s = this.state;
+    const running = (a: { pause(): unknown }) => (a as { completed?: boolean }).completed === false;
+    return performance.now() - this.lastActive < 2500
+      || !!this.camTween?.some(running)
+      || this.prepAnims.some(running)
+      || s.pourAmount > 0.02 || s.dripAmount > 0.02 || s.swirl > 0.01;
+  }
+
   private tick() {
+    // a riposo (solo vapore, ventilatore, polvere) basta un frame su due: meno batteria e calore su mobile
+    if (!this.isBusy()) {
+      this.skipFrame = !this.skipFrame;
+      if (this.skipFrame) return;
+    }
     this.clock.update();
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const t = this.clock.getElapsed();
