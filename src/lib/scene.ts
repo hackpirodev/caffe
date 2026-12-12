@@ -459,22 +459,59 @@ export class BrewScene {
     this.filter.visible = false;
   }
 
+  // ——— animazioni di preparazione interrompibili ———
+  private prepAnims: { pause(): unknown }[] = [];
+  private groundsSpawn?: ReturnType<typeof setInterval>;
+  private track<T extends { pause(): unknown }>(a: T): T {
+    this.prepAnims.push(a);
+    return a;
+  }
+
+  /**
+   * Ferma ogni animazione di preparazione in corso e porta la scena allo stato finale indicato,
+   * all'istante. Usato da "Già fatto" e quando si passa alla versata saltando dei passi:
+   * niente più filtro che cade mentre il bollitore versa.
+   */
+  settle(o: { filter?: boolean; wet?: number; bed?: number }) {
+    this.prepAnims.forEach((a) => a.pause());
+    this.prepAnims = [];
+    clearInterval(this.groundsSpawn);
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    this.groundParticles.forEach((p, i) => { p.alive = false; this.grounds.setMatrixAt(i, zero); });
+    this.grounds.instanceMatrix.needsUpdate = true;
+    const s = this.state;
+    if (o.filter) {
+      this.filter.visible = true;
+      this.filter.position.y = 0;
+      this.filter.rotation.y = 0;
+      s.filterIn = 1;
+    }
+    if (o.wet !== undefined) s.filterWet = o.wet;
+    if (o.bed !== undefined) s.bed = o.bed;
+    // fine del risciacquo: caraffa vuota e dritta, niente getto né gocce
+    s.serverMl = 0;
+    s.pourAmount = 0;
+    s.dripAmount = 0;
+    this.serverGroup.rotation.z = 0;
+    this.moveKettle(this.stage === 'brew' ? 'pour' : this.stage === 'heat' ? 'heat' : 'rest', 600);
+  }
+
   /** filtro che scende nel dripper + risciacquo */
   placeFilter(): Promise<void> {
     this.filter.visible = true;
     this.filter.position.y = 14;
     this.filter.rotation.y = -1.2;
     return new Promise((res) => {
-      createTimeline({ onComplete: () => res() })
+      this.track(createTimeline({ onComplete: () => res() })
         .add(this.filter, { y: [14, 0], rotateY: [-70, 0], duration: 1500, ease: 'outBounce' })
-        .add(this.state, { filterIn: 1, duration: 10 });
+        .add(this.state, { filterIn: 1, duration: 10 }));
     });
   }
 
   rinseFilter(): Promise<void> {
     return new Promise((res) => {
       this.moveKettle('pour', 1000);
-      createTimeline({ onComplete: () => res() })
+      this.track(createTimeline({ onComplete: () => res() })
         .add(this.state, { pourAmount: 1, duration: 400 }, 1000)
         .add(this.state, { filterWet: 1, slurryMl: 0, duration: 2600, ease: 'outQuad' }, 1000)
         .add(this.state, { serverMl: 90, dripAmount: 0.9, duration: 2600, ease: 'inQuad' }, 1300)
@@ -483,7 +520,7 @@ export class BrewScene {
         .call(() => this.moveKettle('rest', 1200), 3900)
         // scarta l'acqua del risciacquo
         .add(this.serverGroup, { rotateZ: [0, -10, 0], duration: 1400, ease: 'inOutSine' }, 4600)
-        .add(this.state, { serverMl: 0, duration: 1200, ease: 'inQuad' }, 4700);
+        .add(this.state, { serverMl: 0, duration: 1200, ease: 'inQuad' }, 4700));
     });
   }
 
@@ -491,7 +528,8 @@ export class BrewScene {
   addGrounds(fraction: number): Promise<void> {
     const N = this.groundParticles.length;
     let i = 0;
-    const spawn = setInterval(() => {
+    clearInterval(this.groundsSpawn);
+    const spawn = this.groundsSpawn = setInterval(() => {
       for (let k = 0; k < 14 && i < N; k++, i++) {
         const pt = this.groundParticles[i];
         pt.alive = true;
@@ -504,7 +542,7 @@ export class BrewScene {
       if (i >= N) clearInterval(spawn);
     }, 40);
     return new Promise((res) => {
-      animate(this.state, { bed: fraction, duration: 2600, delay: 500, ease: 'outCubic', onComplete: () => res() });
+      this.track(animate(this.state, { bed: fraction, duration: 2600, delay: 500, ease: 'outCubic', onComplete: () => res() }));
     });
   }
 

@@ -54,6 +54,7 @@ export function lazyScene(canvas: HTMLCanvasElement): BrewScene {
       if (prop === 'setStage') return (s: Stage) => { pending.stage = s; };
       if (prop === 'setPanelOpen') return (o: boolean) => { pending.panel = o; };
       if (prop === 'pick' || prop === 'toScreen') return () => null;
+      if (prop === 'settle' || prop === 'heatTo' || prop === 'setDisplay') return () => undefined;
       return () => Promise.resolve();
     },
   });

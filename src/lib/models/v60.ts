@@ -182,15 +182,9 @@ function offsetIn(pts: THREE.Vector2[], d: number) {
   });
 }
 
-// incrocio collo / cono (esterno e interno)
-const solveJ = (off: number) => {
-  // rIn(y)+WALL = neckOut(y)-off sopra la fascia
-  const n0 = neckOut(BAND_Y1) - off;
-  const y = (n0 - 0.1 * BAND_Y1 - CONE_R0 - WALL + K * CONE_Y0) / (K - 0.1);
-  return { y, r: cOut(y) };
-};
-const J_OUT = solveJ(0);
-const J_IN = solveJ(GLASS);
+// bocca della caraffa: il collo sopra la fascia rientra fino ad accogliere il cono di plastica
+const MOUTH_Y = 19.4;
+const MOUTH_RO = cOut(MOUTH_Y) + 0.03 + GLASS; // raggio esterno del labbro della caraffa
 
 // beccuccio: il bordo svasato si allunga verso -X
 const TAB_TH = Math.PI * 1.5;
@@ -212,21 +206,14 @@ function glassProfiles() {
     ...bell.map((p) => [p.x, p.y, 0] as [number, number, number]),
     ...neckYs.map((y) => [neckOut(y), y, 0] as [number, number, number]),
     [neckOut(BAND_Y1), BAND_Y1, 0],
-    [J_OUT.r, J_OUT.y, 1.4],
-    [cOut(21.95), 21.95, 0.35],
-    [6.55, 22.47, 0.18],
-    [6.9, 22.6, 0.07],
-    [6.84, RIM_TOP, 0.06],
-    [6.45, 22.68, 0.12],
-    [CONE_R1, CONE_Y1, 0.3],
-    [CONE_R0, CONE_Y0, 0.05],
-    [CONE_R0, CONE_Y0 - 0.3, 0.05],
-    [1.18, CONE_Y0 - 0.36, 0.14],
-    [J_IN.r, J_IN.y, 1.0],
+    [4.92, 18.5, 0.6],
+    [MOUTH_RO, MOUTH_Y - 0.1, 0.12],
+    [MOUTH_RO - GLASS * 0.5, MOUTH_Y + 0.04, 0.1],
   ];
   const bellIn = offsetIn(bell, GLASS).filter((p) => p.y > FLOOR_Y + 0.05).reverse();
   const inner: [number, number, number][] = [
-    [J_IN.r, J_IN.y, 0],
+    [MOUTH_RO - GLASS, MOUTH_Y - 0.1, 0],
+    [4.92 - GLASS, 18.5, 0.6],
     [neckOut(BAND_Y1) - GLASS, BAND_Y1, 0],
     ...neckYs.slice().reverse().map((y) => [neckOut(y) - GLASS, y, 0] as [number, number, number]),
     ...bellIn.map((p) => [p.x, p.y, 0] as [number, number, number]),
@@ -234,9 +221,47 @@ function glassProfiles() {
     [0, FLOOR_Y, 0],
   ];
   const b = roundedProfile(inner, 0.11);
-  // solido completo: un'unica polilinea così anche l'attacco cono/collo interno è raccordato
-  const full = roundedProfile([...outer, ...inner.slice(1)], 0.17);
+  const full = roundedProfile([...outer, ...inner], 0.17);
   return { b, full };
+}
+
+/** Cono in plastica nera: parete esterna, bordo svasato (col beccuccio via rimDeform), superficie interna a 60°. */
+function coneProfile() {
+  return roundedProfile(
+    [
+      [CONE_R0, CONE_Y0 - 0.3, 0],
+      [1.18, CONE_Y0 - 0.36, 0.14],
+      [cOut(21.95), 21.95, 0.35],
+      [6.55, 22.47, 0.18],
+      [6.9, 22.6, 0.07],
+      [6.84, RIM_TOP, 0.06],
+      [6.45, 22.68, 0.12],
+      [CONE_R1, CONE_Y1, 0.3],
+      [CONE_R0, CONE_Y0, 0.05],
+      [CONE_R0, CONE_Y0 - 0.3, 0],
+    ],
+    0.14,
+  );
+}
+
+/** Linee di giunzione dello stampo: due creste sottilissime sulla parete esterna (±Z). */
+function buildMoldSeams() {
+  const geos: THREE.BufferGeometry[] = [];
+  for (const th of [0, Math.PI]) {
+    const rows: THREE.Vector3[][] = [];
+    for (let k = 0; k <= 12; k++) {
+      const y = CONE_Y0 + 0.2 + ((21.8 - CONE_Y0 - 0.2) * k) / 12;
+      const r = cOut(y);
+      const row: THREE.Vector3[] = [];
+      for (const [dt, dr] of [[-0.035, -0.01], [0, 0.022], [0.035, -0.01]]) {
+        const t = th + dt / r;
+        row.push(new THREE.Vector3(Math.sin(t) * (r + dr), y, Math.cos(t) * (r + dr)));
+      }
+      rows.push(row);
+    }
+    geos.push(gridGeometry(rows, false, undefined, true));
+  }
+  return mergeGeometries(geos, false)!;
 }
 
 /** Raggio interno della caraffa alla quota y (dal profilo arrotondato reale). */
@@ -492,14 +517,14 @@ export function createV60(): V60Model {
   const group = new THREE.Group();
   group.name = 'v60';
 
-  // vetro: un solo solido tornito (campana, collo, cono, bordo svasato con beccuccio)
+  // vetro: caraffa tornita (campana, collo, bocca) — il cono è di plastica, a parte
   const prof = glassProfiles();
   // diviso al colmo del labbro: superficie esterna e superficie della cavità, così l'ordine di disegno
   // (dal fondo verso la camera) è: esterno lontano, cavità lontana/fondo, liquido, cavità vicina, esterno vicino
   let top = 0;
   prof.full.forEach((p, i) => { if (p.y > prof.full[top].y) top = i; });
-  const outerGeo = lathe(prof.full.slice(0, top + 1), 84, rimDeform);
-  const cavGeo = lathe(prof.full.slice(top), 84, rimDeform);
+  const outerGeo = lathe(prof.full.slice(0, top + 1), 84);
+  const cavGeo = lathe(prof.full.slice(top), 84);
   const outerBackMat = glassMaterial(THREE.BackSide, 0.07, 0.3);
   outerBackMat.envMapIntensity = 0.45;
   const cavFrontMat = glassMaterial(THREE.FrontSide, 0.05, 0.25);
@@ -529,26 +554,38 @@ export function createV60(): V60Model {
     }
     return pts;
   };
-  const beadGeo = mergeGeometries([lathe(bead(6.8, 22.62, 0.08, 8), 84, rimDeform), lathe(bead(5.45, 0.26, 0.16, 8), 72)], false)!;
+  const beadGeo = mergeGeometries([lathe(bead(MOUTH_RO - GLASS * 0.5, MOUTH_Y - 0.03, 0.07, 8), 84), lathe(bead(5.45, 0.26, 0.16, 8), 72)], false)!;
   const beadMat = glassMaterial(THREE.FrontSide, 0.32, 0.6, 0x3a4446);
   const beads = new THREE.Mesh(beadGeo, beadMat);
   beads.name = 'v60-glass-rims';
   beads.renderOrder = 6;
 
-  const ribs = new THREE.Mesh(buildRibs(), glassMaterial(THREE.DoubleSide, 0.04, 0.25, 0x101618));
-  ribs.name = "v60-ribs";
-  (ribs.material as THREE.MeshPhysicalMaterial).envMapIntensity = 0.55;
-  ribs.renderOrder = 3;
+  // dripper in plastica nera lucida (nervature e giunzioni dello stampo comprese)
+  const plasticMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1d1a18,
+    roughness: 0.36,
+    metalness: 0,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.28,
+    specularIntensity: 0.8,
+    envMapIntensity: 1.1,
+  });
+  const cone = new THREE.Mesh(
+    mergeGeometries([lathe(coneProfile(), 84, rimDeform), buildRibs(), buildMoldSeams()], false)!,
+    plasticMat,
+  );
+  cone.name = 'v60-cone';
+  group.add(cone);
 
-  for (const m of [...glassLayers, beads, ribs]) {
+  for (const m of [...glassLayers, beads]) {
     noShadow(m);
     group.add(m);
   }
 
   // fascia in silicone nero opaco
   const bandMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0e0e0e,
-    roughness: 0.72,
+    color: 0x0c0c0c,
+    roughness: 0.88,
     metalness: 0,
     sheen: 0.5,
     sheenRoughness: 0.6,

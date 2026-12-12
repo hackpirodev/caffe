@@ -30,6 +30,8 @@ let scene: BrewScene;
 let screen: Screen = 'intro';
 let taskIdx = 0;
 let busy = false;
+/** cambia ogni volta che si esce da Prepara: le animazioni vecchie non fanno più avanzare i passi */
+let prepGen = 0;
 let wakeLock: { release(): Promise<void> } | null = null;
 
 export function initApp() {
@@ -111,6 +113,10 @@ function placeTags() {
 // ————————————————————— navigazione —————————————————————
 function go(next: Screen) {
   if (screen === 'brew' && next !== 'brew') stopBrew(false);
+  if (screen === 'prep' && next !== 'prep') {
+    prepGen++;
+    if (busy) { scene.settle({}); busy = false; }
+  }
   const from = screen;
   screen = next;
   document.body.dataset.stage = next;
@@ -305,11 +311,28 @@ function showTask() {
   scene.setStage(task.stage);
   caption(task.title, task.text(), `${taskIdx + 1} di ${TASKS.length}`);
   hotspot(task.on, task.label);
-  dock('Già fatto', () => { taskIdx++; showTask(); }, { back: true });
+  dock('Già fatto', () => { skipTask(task.id); taskIdx++; showTask(); }, { back: true });
   $('#d-main').classList.add('quiet');
 }
 
+/** porta la scena (vera o in caricamento) allo stato finale, all'istante */
+function settleScene(o: { filter?: boolean; wet?: number; bed?: number }) {
+  scene.settle(o);
+  if (o.filter) scene.state.filterIn = 1;
+  if (o.wet !== undefined) scene.state.filterWet = o.wet;
+  if (o.bed !== undefined) scene.state.bed = o.bed;
+}
+
+/** "Già fatto": il passo è stato fatto davvero, quindi la scena mostra il suo risultato */
+function skipTask(t: Task) {
+  if (t === 'heat') scene.heatTo(recipe.tempC);
+  if (t === 'rinse') settleScene({ filter: true, wet: 1 });
+  if (t === 'dose') settleScene({ filter: true, wet: 1, bed: bedFractionFor(recipe.coffee) });
+  if (t === 'tare') { settleScene({}); scene.setDisplay(0, 'TARE'); }
+}
+
 async function runTask(t: Task) {
+  const gen = prepGen;
   busy = true;
   hotspot(null);
   dock(null);
@@ -330,6 +353,8 @@ async function runTask(t: Task) {
     scene.setDisplay(0, 'TARE');
     await wait(900);
   }
+  // nel frattempo l'utente è uscito da Prepara: niente avanzamento fantasma
+  if (gen !== prepGen || screen !== 'prep') return;
   beep(990, 0.06);
   busy = false;
   taskIdx++;
@@ -349,19 +374,14 @@ function enterBrew() {
   brew.k = Math.min(0.12, Math.max(0.03, Math.log(40) / Math.max(20, recipe.finishAt - (lastWater?.end ?? 120))));
   scene.setStage('brew');
   // caffè e filtro presenti anche se la preparazione è stata saltata
-  if (scene.state.bed < 0.01) {
-    void scene.placeFilter();
-    scene.state.filterIn = 1;
-    scene.state.filterWet = 1;
-    scene.state.bed = bedFractionFor(recipe.coffee);
-  }
+  settleScene(scene.state.bed < 0.01 ? { filter: true, wet: 1, bed: bedFractionFor(recipe.coffee) } : { filter: true });
   animate(scene.state, { slurryMl: 0, serverMl: 0, duration: 600 });
   scene.setDisplay(0, '0:00');
   document.body.classList.remove('pouring');
   $('#b-total').textContent = `/ ${fmtTime(recipe.finishAt)}`;
   $('#b-time').textContent = '0:00';
   $('#b-target').textContent = '0';
-  $('#b-next').textContent = `Primo: ${recipe.pours[0].title.toLowerCase()}`;
+  upNext(null);
   $<HTMLElement>('#b-bar').style.width = '0%';
   buildTimeline();
   caption('Pronto a versare', 'Tocca il bollitore: partono 3 secondi, poi versa.', '');
@@ -426,6 +446,7 @@ function togglePause() {
 }
 
 function stopBrew(keep: boolean) {
+  upNext(null);
   brew.running = false;
   brew.started = keep && brew.started;
   cancelAnimationFrame(brew.raf);
@@ -482,13 +503,14 @@ function loop() {
   const next = recipe.pours[idx + 1];
   if (next) {
     const left = next.start - t;
-    $('#b-next').textContent = `${next.title} tra ${Math.ceil(left)} s`;
+    upNext('Prossimo', next.title, left);
     if (left <= 5 && brew.warned !== idx + 1) {
       brew.warned = idx + 1;
       beep(520, 0.06);
       speak(`Preparati: ${next.title}`);
     }
-  } else if (t < recipe.finishAt) $('#b-next').textContent = `Fine a ${fmtTime(recipe.finishAt)}`;
+  } else if (t < recipe.finishAt) upNext('Alla fine', 'Togli il dripper', recipe.finishAt - t);
+  else upNext(null);
 
   const lastPour = recipe.pours[recipe.pours.length - 1];
   if (t > lastPour.end && !brew.finishable) {
@@ -506,6 +528,27 @@ function loop() {
   }
   if (t > recipe.finishAt + 90) { finishBrew(); return; }
   brew.raf = requestAnimationFrame(loop);
+}
+
+/** badge "prossimo passaggio" in alto al centro; null lo nasconde */
+let upNextSec = -1;
+function upNext(label: string | null, title = '', left = 0) {
+  const el = $('#up-next');
+  if (!label) { el.hidden = true; upNextSec = -1; return; }
+  if (el.hidden) {
+    el.hidden = false;
+    animate(el, { opacity: [0, 1], translateY: [-8, 0], duration: 500, ease: 'outExpo' });
+  }
+  const sec = Math.max(0, Math.ceil(left));
+  $('#un-label').textContent = label;
+  $('#un-title').textContent = title;
+  el.classList.toggle('soon', sec <= 10);
+  el.classList.toggle('now', sec <= 5);
+  if (sec !== upNextSec) {
+    upNextSec = sec;
+    $('#un-sec').textContent = sec >= 60 ? fmtTime(sec) : `${sec}`;
+    if (sec <= 5) animate('#un-sec', { scale: [1.25, 1], duration: 450, ease: 'outBack' });
+  }
 }
 
 function onStep(p: Recipe['pours'][number], idx: number) {
