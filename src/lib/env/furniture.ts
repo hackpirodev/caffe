@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BREW_TABLE, FLOOR_Y, ROOM, type EnvPart } from './layout';
+import { overlayNoise, softBlobs } from './canvas-noise';
 
 // ---------------------------------------------------------------- utilità
 function rng(seed: number) {
@@ -241,16 +242,9 @@ function drawMotif(x: Ctx, s: number, motif: number) {
 
 /** grana del cemento: rumore fine + macchie a bassa frequenza su tutta la regione */
 function cementNoise(x: Ctx, R: { x: number; y: number; w: number; h: number }, r: () => number) {
-  const img = x.getImageData(R.x, R.y, R.w, R.h);
-  const d = img.data;
-  const blobs = Array.from({ length: 18 }, () => [r() * R.w, r() * R.h, 30 + r() * 120, (r() - 0.5) * 22]);
-  for (let j = 0; j < R.h; j++) for (let i = 0; i < R.w; i++) {
-    let v = (r() - 0.5) * 14;
-    for (const [bx, by, br, bv] of blobs) { const dx = i - bx, dy = j - by; const q = 1 - (dx * dx + dy * dy) / (br * br); if (q > 0) v += bv * q; }
-    const k = (j * R.w + i) * 4;
-    d[k] += v; d[k + 1] += v * 0.95; d[k + 2] += v * 0.85;
-  }
-  x.putImageData(img, R.x, R.y);
+  // macchie lente + grana fine, senza loop per pixel (vedi canvas-noise.ts)
+  softBlobs(x, R.x, R.y, R.w, R.h, 18, r, 30, 150, 44);
+  overlayNoise(x, R.x, R.y, R.w, R.h, 28, 11);
 }
 
 /** usura: velature, puntinatura, graffi, sbeccature */

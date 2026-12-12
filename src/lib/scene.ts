@@ -73,6 +73,7 @@ export class BrewScene {
   clock = new THREE.Timer();
   ready: Promise<void>;
   private envParts: EnvPart[] = [];
+  private frame = 0;
 
   private dripper = new THREE.Group();
   private filter!: THREE.Mesh;
@@ -120,6 +121,9 @@ export class BrewScene {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
+    // ombre ricalcolate a intervalli (luce fissa, si muove solo il bollitore): meno lavoro per frame su mobile
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.localClippingEnabled = true;
 
@@ -161,8 +165,12 @@ export class BrewScene {
       () => this.buildKettle(),
       () => { this.buildFlows(); this.buildSpoon(); this.buildParticles(); },
     ];
-    for (const step of steps) {
+    const times: [string, number][] = [];
+    if (import.meta.env.DEV) (window as unknown as { __buildTimes: typeof times }).__buildTimes = times;
+    for (const [i, step] of steps.entries()) {
+      const t0 = performance.now();
       step();
+      times.push([`step${i}`, Math.round(performance.now() - t0)]);
       await yieldToMain();
     }
     // la stanza intorno: un modulo per task, così nessun blocco lungo
@@ -171,18 +179,27 @@ export class BrewScene {
         const mod = await load();
         const factory = Object.entries(mod).find(([k, v]) => k.startsWith('create') && typeof v === 'function')?.[1] as (() => EnvPart) | undefined;
         if (!factory) continue;
+        const t0 = performance.now();
         const part = factory();
+        times.push([part.group.name, Math.round(performance.now() - t0)]);
         this.scene.add(part.group);
         this.envParts.push(part);
       } catch (e) {
         console.error('ambiente: modulo non caricato', e);
       }
       await yieldToMain();
+      // lascia respirare il browser tra un modulo e l'altro
+      await new Promise<void>((r) => {
+        const idle = (window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => void }).requestIdleCallback;
+        if (idle) idle(() => r(), { timeout: 300 }); else setTimeout(r, 30);
+      });
     }
     // senza il modulo luci (non dovrebbe succedere) usa le luci di base
     if (!this.envParts.some((p) => p.group.name === 'lighting')) this.buildLights();
     // compila gli shader in parallelo (KHR_parallel_shader_compile) prima del primo frame
+    const tc = performance.now();
     await this.renderer.compileAsync(this.scene, this.camera).catch(() => undefined);
+    times.push(['compile', Math.round(performance.now() - tc)]);
     await yieldToMain();
     this.renderer.setAnimationLoop(() => this.tick());
   }
@@ -730,6 +747,7 @@ export class BrewScene {
       this.groundsDirty = any;
     }
 
+    if ((this.frame++ & 3) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
     for (const cb of this.frameCbs) cb();
   }

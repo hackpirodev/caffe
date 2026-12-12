@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CEILING_Y, FLOOR_Y, PILLAR, ROOM, WINDOW, type EnvPart } from './layout';
+import { overlayNoise } from './canvas-noise';
 
 // ───────────────────────── utilità ─────────────────────────
 
@@ -98,12 +99,7 @@ function plasterTexture(): THREE.CanvasTexture {
     blob(r() * S, r() * S, 10 + r() * 37, light ? `rgba(255,255,245,${a})` : `rgba(70,70,40,${a})`);
   }
   // grana fine
-  const img = g.getImageData(0, 0, S, S);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const n = (r() - 0.5) * 16;
-    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
-  }
-  g.putImageData(img, 0, 0);
+  overlayNoise(g, 0, 0, S, S, 32, 3);
   // qualche crepa sottile e striature di pennellata
   g.strokeStyle = 'rgba(60,60,40,0.13)';
   g.lineWidth = 1;
@@ -209,12 +205,7 @@ function floorTexture(): THREE.CanvasTexture {
     }
   }
   // grana
-  const img = g.getImageData(0, 0, S, S);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const n = (r() - 0.5) * 12;
-    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
-  }
-  g.putImageData(img, 0, 0);
+  overlayNoise(g, 0, 0, S, S, 24, 5);
   return tex(c, true);
 }
 
