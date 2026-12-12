@@ -10,7 +10,9 @@
     "build": "astro build && rm -rf dist/preview",
     "preview": "astro preview",
     "astro": "astro",
-    "deploy": "pnpm build && wrangler deploy"
+    "deploy": "pnpm build && wrangler deploy",
+    "doctor": "tsc --noEmit -p . && biome lint && knip",
+    "lint": "biome lint"
   },
   "dependencies": {
     "animejs": "^5.0.1",
@@ -18,7 +20,10 @@
     "three": "^0.187.0"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
     "@types/three": "^0.187.0",
+    "knip": "^6.55.0",
+    "stats-gl": "^4.2.3",
     "typescript": "^7.0.2",
     "wrangler": "^4.173.1"
   }
