@@ -154,7 +154,7 @@ function createShafts(): { mesh: THREE.Mesh; mat: THREE.ShaderMaterial } {
     }
   });
   const geo = mergeGeometries(geos)!;
-  geos.forEach((g) => g.dispose());
+  geos.forEach((g) => { g.dispose(); });
   const mat = new THREE.ShaderMaterial({
     uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(0xffe6c4) }, uFloorY: { value: FLOOR_Y }, uOpacity: { value: 1 } },
     vertexShader: shaftVert,
@@ -210,13 +210,16 @@ function createMotes(): { points: THREE.Points; mat: THREE.ShaderMaterial } {
   const pos = new Float32Array(MOTES * 3);
   const rnd = new Float32Array(MOTES * 4);
   let seed = 7;
-  const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const r = () => {
+    seed = (seed * 16807) % 2147483647;
+    return seed / 2147483647;
+  };
   const p = new THREE.Vector3();
   const main = SHAFTS.slice(0, 4);
   for (let i = 0; i < MOTES; i++) {
     const s = main[i % main.length];
     const start = shaftStart(s);
-    const l = Math.pow(r(), 1.3) * Math.min(s.len * 0.75, (WINDOW.x - s.fadeX - 15) / -dir.x);
+    const l = r() ** 1.3 * Math.min(s.len * 0.75, (WINDOW.x - s.fadeX - 15) / -dir.x);
     p.copy(start).addScaledVector(dir, l)
       .addScaledVector(side, (r() - 0.5) * s.w * 1.1)
       .addScaledVector(up, (r() - 0.5) * s.w * 1.4);

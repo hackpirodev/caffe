@@ -47,7 +47,7 @@ class Bucket {
   }
   mesh(material: THREE.Material, name: string) {
     const geo = mergeGeometries(this.geos)!;
-    this.geos.forEach((g) => g.dispose());
+    this.geos.forEach((g) => { g.dispose(); });
     this.geos = [];
     const m = new THREE.Mesh(geo, material);
     m.name = name;
@@ -223,13 +223,13 @@ function brickTexture(): THREE.CanvasTexture {
     const a = (i / N) * Math.PI * 2;
     const cx = Math.cos(a), sy = Math.sin(a);
     // superellisse: quasi rettangolare con angoli rosicchiati
-    const k = 1 / Math.pow(Math.pow(Math.abs(cx), 3.2) + Math.pow(Math.abs(sy), 3.2), 1 / 3.2);
+    const k = 1 / (Math.abs(cx) ** 3.2 + Math.abs(sy) ** 3.2) ** (1 / 3.2);
     const jag = 0.78 + r() * 0.2 - (i % 5 === 0 ? r() * 0.12 : 0);
     pts.push([W / 2 + cx * k * jag * W * 0.5, H / 2 + sy * k * jag * H * 0.5]);
   }
   const path = () => {
     g.beginPath();
-    pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+    pts.forEach(([x, y], i) => { i ? g.lineTo(x, y) : g.moveTo(x, y); });
     g.closePath();
   };
   // bordo d'intonaco rotto (chiaro) appena fuori dal mattone
@@ -246,8 +246,7 @@ function brickTexture(): THREE.CanvasTexture {
   g.fillRect(0, 0, W, H);
   const bw = 22 * PX, bh = 6.5 * PX, mortar = 1.3 * PX;
   const brickBase = new THREE.Color('#7a3426');
-  let row = 0;
-  for (let y = -bh / 2; y < H; y += bh + mortar, row++) {
+  for (let y = -bh / 2; y < H; y += bh + mortar) {
     let x = -(r() * bw);
     while (x < W) {
       const len = bw * (0.85 + r() * 0.3); // lunghezze irregolari ±15%
@@ -557,7 +556,7 @@ export function createArchitecture(): EnvPart {
     const prof: [number, number][] = [[0, 0], [1.6, 0], [1.6, 1.5], [1.0, 2.5], [1.0, 5], [2.0, 8.5], [1.3, 12], [0.8, 14], [1.4, 16], [0.9, 18], [1.6, 18.6], [1.6, 19.5], [0, 19.5]];
     const lathe = new THREE.LatheGeometry(prof.map(([a, b]) => new THREE.Vector2(a, b)), 7);
     const im = new THREE.InstancedMesh(lathe, new THREE.MeshStandardMaterial({ color: OCHRE, roughness: 0.55, metalness: 0 }), balusters.length);
-    balusters.forEach((m, i) => im.setMatrixAt(i, m));
+    balusters.forEach((m, i) => { im.setMatrixAt(i, m); });
     im.name = 'arch-balusters';
     im.matrixAutoUpdate = false;
     im.computeBoundingSphere();

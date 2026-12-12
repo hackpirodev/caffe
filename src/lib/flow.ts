@@ -19,7 +19,7 @@ export interface SetState {
   coffee: boolean;
   tared: boolean;
 }
-export const EMPTY_SET: SetState = { heated: false, filter: 'none', coffee: false, tared: false };
+const EMPTY_SET: SetState = { heated: false, filter: 'none', coffee: false, tared: false };
 export const READY_SET: SetState = { heated: true, filter: 'wet', coffee: true, tared: true };
 
 export interface StepDef {
@@ -39,7 +39,7 @@ export interface StepDef {
 
 const same = (s: SetState) => s;
 
-export const STEPS: readonly StepDef[] = [
+const STEPS: readonly StepDef[] = [
   {
     id: 'intro', screen: 'intro', stage: 'intro', target: 'dripper', hotspot: 'Tocca per iniziare', skippable: false,
     title: () => 'Il V60, fatto bene.', text: () => 'Tu versi, io ti dico quanto e quando. Ricette di Hoffmann e Kasuya.',
@@ -88,7 +88,7 @@ export const STEPS: readonly StepDef[] = [
   },
 ];
 
-export const stepIndex = (id: StepId) => STEPS.findIndex((s) => s.id === id);
+const stepIndex = (id: StepId) => STEPS.findIndex((s) => s.id === id);
 export const step = (id: StepId) => STEPS[stepIndex(id)];
 export const nextStep = (id: StepId): StepDef | undefined => STEPS[stepIndex(id) + 1];
 

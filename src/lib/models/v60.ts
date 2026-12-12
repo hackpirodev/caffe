@@ -42,7 +42,7 @@ const BAND_Y1 = 17.9;
 const BAND_T = 0.28;
 const bandR = (y: number) => {
   const t = (y - BAND_Y0) / (BAND_Y1 - BAND_Y0);
-  return 4.95 + 0.4 * (t - 0.5) - 0.4 * Math.pow(Math.sin(Math.PI * t), 1.3);
+  return 4.95 + 0.4 * (t - 0.5) - 0.4 * Math.sin(Math.PI * t) ** 1.3;
 };
 const neckOut = (y: number) => (y <= BAND_Y1 ? bandR(y) - BAND_T - 0.01 : bandR(BAND_Y1) - BAND_T - 0.01 + 0.1 * (y - BAND_Y1));
 const GLASS = 0.22; // spessore della caraffa
@@ -292,7 +292,7 @@ function buildRibs() {
     const rows: THREE.Vector3[][] = [];
     const P = (s: number) => {
       const y = y0 + (y1 - y0) * s;
-      const th = th0 + twist * Math.pow(s, 1.25);
+      const th = th0 + twist * s ** 1.25;
       const rr = rIn(y);
       return { p: new THREE.Vector3(Math.cos(th) * rr, y, Math.sin(th) * rr), th };
     };
@@ -308,7 +308,7 @@ function buildRibs() {
       const row: THREE.Vector3[] = [];
       for (let u = 0; u <= NU; u++) {
         const uu = (u / NU) * 2 - 1;
-        const prof = Math.pow(Math.cos((uu * Math.PI) / 2), 1.6);
+        const prof = Math.cos((uu * Math.PI) / 2) ** 1.6;
         row.push(p.clone().addScaledVector(B, uu * w).addScaledVector(N, h * prof - 0.03));
       }
       rows.push(row);
@@ -427,7 +427,7 @@ function buildFilter() {
     const crow: THREE.Color[] = [];
     for (let i = 0; i <= NU; i++) {
       const th = SEAM_TH + (i / NU) * Math.PI * 2;
-      const y = F_TIP + (topY(th) - F_TIP) * Math.pow(t, 0.9);
+      const y = F_TIP + (topY(th) - F_TIP) * t ** 0.9;
       const r = filterR(y, th);
       row.push(new THREE.Vector3(Math.cos(th) * r, y, Math.sin(th) * r));
       urow.push([(i / NU) * 6, y / 3.2]);

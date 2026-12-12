@@ -29,7 +29,7 @@ function M(x: number, y: number, z: number, rx = 0, ry = 0, rz = 0, s = 1): THRE
 class Batch {
   private geos: THREE.BufferGeometry[] = [];
   add(g: THREE.BufferGeometry, m: THREE.Matrix4, color: THREE.ColorRepresentation = 0xffffff) {
-    let geo = g.index ? g.toNonIndexed() : g.clone();
+    const geo = g.index ? g.toNonIndexed() : g.clone();
     for (const k of Object.keys(geo.attributes)) if (!['position', 'normal', 'uv'].includes(k)) geo.deleteAttribute(k);
     geo.applyMatrix4(m);
     const c = new THREE.Color(color);

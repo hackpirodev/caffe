@@ -25,7 +25,7 @@ const V = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z);
 class Batch {
   geos: THREE.BufferGeometry[] = [];
   add(src: THREE.BufferGeometry, m?: THREE.Matrix4, color: THREE.ColorRepresentation = 0xffffff) {
-    let g = src.index ? src.toNonIndexed() : src.clone();
+    const g = src.index ? src.toNonIndexed() : src.clone();
     for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
     if (!g.attributes.uv) g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count * 2), 2));
     if (m) g.applyMatrix4(m);
@@ -516,7 +516,7 @@ export function createBolivia(): EnvPart {
 
   // ── ferramenta statica: bacchetta dell'arazzo, staffe, ganci dell'amaca
   const props = new Batch();
-  fringe.forEach((g, i) => props.add(g, undefined, i % 4 === 1 ? 0x8f1020 : 0xb81a3c));
+  fringe.forEach((g, i) => { props.add(g, undefined, i % 4 === 1 ? 0x8f1020 : 0xb81a3c); });
   const IRON = 0x1d1916, WOOD = 0x6a4326;
   {
     const ry = TAP.top + 1.8, rz = TAP.z + 3.2;

@@ -25,3 +25,6 @@ pnpm-debug.log*
 
 # wrangler
 .wrangler/
+
+# strumenti e screenshot di sviluppo
+.dev/

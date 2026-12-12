@@ -15,6 +15,7 @@
 }
 
 * { box-sizing: border-box; }
+/* biome-ignore lint/complexity/noImportantStyles: [hidden] deve vincere sempre su display:flex/grid dei componenti */
 [hidden] { display: none !important; }
 html, body {
   margin: 0; height: 100%; overflow: hidden;

@@ -11,8 +11,8 @@
     "preview": "astro preview",
     "astro": "astro",
     "deploy": "pnpm build && wrangler deploy",
-    "doctor": "tsc --noEmit -p . && biome lint && knip",
-    "lint": "biome lint"
+    "lint": "biome lint",
+    "check": "tsc --noEmit -p . && biome lint && knip"
   },
   "dependencies": {
     "animejs": "^5.0.1",

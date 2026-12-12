@@ -73,6 +73,7 @@ export class BrewScene {
   clock = new THREE.Timer();
   ready: Promise<void>;
   private envParts: EnvPart[] = [];
+  private stats?: { update(): void };
   private frame = 0;
 
   private dripper = new THREE.Group();
@@ -201,6 +202,15 @@ export class BrewScene {
     await this.renderer.compileAsync(this.scene, this.camera).catch(() => undefined);
     times.push(['compile', Math.round(performance.now() - tc)]);
     await yieldToMain();
+    // solo sviluppo: pannello FPS/CPU/GPU con ?stats nell'indirizzo (rimosso dal build di produzione)
+    if (import.meta.env.DEV && new URLSearchParams(location.search).has('stats')) {
+      const { default: Stats } = await import('stats-gl');
+      const stats = new Stats({ trackGPU: true });
+      await stats.init(this.renderer);
+      stats.dom.style.cssText += ';position:fixed;left:0;bottom:0;top:auto;z-index:99';
+      document.body.appendChild(stats.dom);
+      this.stats = stats;
+    }
     this.renderer.setAnimationLoop(() => this.tick());
   }
 
@@ -392,7 +402,7 @@ export class BrewScene {
   // ————————————————————————— API —————————————————————————
   private camTween?: ReturnType<typeof animate>[];
   private flyTo(pos: [number, number, number], target: [number, number, number], duration = 2200) {
-    this.camTween?.forEach((a) => a.pause());
+    this.camTween?.forEach((a) => { a.pause(); });
     const c = this.camera.position, tg = this.controls.target;
     // numeri semplici animati, applicati a camera e target a ogni update
     const o = { px: c.x, py: c.y, pz: c.z, tx: tg.x, ty: tg.y, tz: tg.z };
@@ -480,7 +490,7 @@ export class BrewScene {
       this.filter.position.y = 14;
       this.state.filterIn = 0;
     }
-    this.prepAnims.forEach((a) => a.pause());
+    this.prepAnims.forEach((a) => { a.pause(); });
     this.prepAnims = [];
     clearInterval(this.groundsSpawn);
     const zero = new THREE.Matrix4().makeScale(0, 0, 0);
@@ -536,7 +546,7 @@ export class BrewScene {
     const N = this.groundParticles.length;
     let i = 0;
     clearInterval(this.groundsSpawn);
-    const spawn = this.groundsSpawn = setInterval(() => {
+    const spawn = setInterval(() => {
       for (let k = 0; k < 14 && i < N; k++, i++) {
         const pt = this.groundParticles[i];
         pt.alive = true;
@@ -548,6 +558,7 @@ export class BrewScene {
       }
       if (i >= N) clearInterval(spawn);
     }, 40);
+    this.groundsSpawn = spawn;
     return new Promise((res) => {
       this.track(animate(this.state, { bed: fraction, duration: 2600, delay: 500, ease: 'outCubic', onComplete: () => res() }));
     });
@@ -794,6 +805,7 @@ export class BrewScene {
 
     if ((this.frame++ & 3) === 0) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
+    this.stats?.update();
     for (const cb of this.frameCbs) cb();
   }
   private groundsDirty = true;

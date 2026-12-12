@@ -2,13 +2,10 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "entry": [
     "src/pages/**/*.astro",
-    "src/lib/env/preview-cafe.ts",
+    "src/lib/env/*.ts",
     "src/lib/models/preview.ts"
   ],
   "project": [
     "src/**/*.{ts,astro}"
-  ],
-  "ignore": [
-    ".dev/**"
   ]
 }

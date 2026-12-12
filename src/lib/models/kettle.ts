@@ -49,14 +49,6 @@ const SLOPE = Math.atan2(WALL_R0 - WALL_R1, WALL_Y1 - WALL_Y0); // inclinazione 
 
 // ---------------------------------------------------------------------------
 // helpers
-function arc(cx: number, cy: number, r: number, a0: number, a1: number, n: number): V2[] {
-  const out: V2[] = [];
-  for (let i = 0; i <= n; i++) {
-    const a = a0 + ((a1 - a0) * i) / n;
-    out.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
-  }
-  return out;
-}
 function lathe(pts: V2[], seg = 96): THREE.LatheGeometry {
   const clean: THREE.Vector2[] = [];
   for (const p of pts) {
@@ -213,7 +205,7 @@ function superSection(hn: (t: number) => number, hb: (t: number) => number, p: n
   const e = 2 / p;
   return (a: number, t: number): [number, number] => {
     const c = Math.cos(a), s = Math.sin(a);
-    return [hn(t) * Math.sign(c) * Math.pow(Math.abs(c), e), hb(t) * Math.sign(s) * Math.pow(Math.abs(s), e)];
+    return [hn(t) * Math.sign(c) * Math.abs(c) ** e, hb(t) * Math.sign(s) * Math.abs(s) ** e];
   };
 }
 function ringsUniform(n: number, t0 = 0, t1 = 1): Ring[] {
@@ -244,7 +236,7 @@ function ribbedSleeve(): THREE.BufferGeometry {
   const pos: number[] = [], uv: number[] = [], idx: number[] = [];
   const h = (u: number) => {
     const s = (((u - vA) / p) % 1 + 1) % 1;
-    return RIB_H * Math.pow(Math.sin(Math.PI * s), 0.6);
+    return RIB_H * Math.sin(Math.PI * s) ** 0.6;
   };
   for (let k = 0; k < kinks; k++) {
     const th0 = (k / kinks) * Math.PI * 2, th1 = ((k + 1) / kinks) * Math.PI * 2;
@@ -547,7 +539,7 @@ export function createKettle(): KettleModel {
     const d = t * SL;
     let r = 0.225 - 0.04 * t;
     const s = THREE.MathUtils.clamp((d - 0.6) / 1.0, 0, 1);
-    r += 0.28 * Math.pow(1 - s, 2.2); // raccordo saldato al corpo
+    r += 0.28 * (1 - s) ** 2.2; // raccordo saldato al corpo
     return r;
   };
   add(sweep(spoutCurve, ringsUniform(150), 20, (a, t) => [Math.cos(a) * spoutR(t), Math.sin(a) * spoutR(t)]), steel);

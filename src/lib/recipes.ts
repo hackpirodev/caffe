@@ -3,11 +3,11 @@
 // - Tetsu Kasuya, metodo 4:6 (World Brewers Cup 2016, 1:15, 40% gusto + 60% forza)
 
 export type MethodId = 'hoffmann' | 'kasuya';
-export type Roast = 'light' | 'medium' | 'dark';
-export type Balance = 'sweet' | 'balanced' | 'bright';
-export type Strength = 'light' | 'standard' | 'strong';
+type Roast = 'light' | 'medium' | 'dark';
+type Balance = 'sweet' | 'balanced' | 'bright';
+type Strength = 'light' | 'standard' | 'strong';
 
-export interface Pour {
+interface Pour {
   /** secondi dall'inizio */
   start: number;
   /** fine del versamento (s) */

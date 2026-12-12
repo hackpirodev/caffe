@@ -20,7 +20,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 const STORE = 'fioritura:v1';
 const defaults: RecipeOptions = { method: 'hoffmann', coffee: 15, roast: 'light', balance: 'balanced', strength: 'standard' };
-let opts: RecipeOptions = { ...defaults, ...(JSON.parse(localStorage.getItem(STORE) || '{}') as Partial<RecipeOptions>) };
+const opts: RecipeOptions = { ...defaults, ...(JSON.parse(localStorage.getItem(STORE) || '{}') as Partial<RecipeOptions>) };
 let recipe: Recipe = buildRecipe(opts);
 let scene: BrewScene;
 let current: StepId = 'intro';
@@ -310,7 +310,7 @@ function hideDragHint() {
 
 // ————————————————————— ricetta —————————————————————
 function bindTags() {
-  $$('#tags .seg').forEach((seg) => seg.addEventListener('click', (e) => {
+  $$('#tags .seg').forEach((seg) => { seg.addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('button');
     if (!b) return;
     const key = seg.dataset.opt!;
@@ -319,15 +319,15 @@ function bindTags() {
       if (m !== opts.method) { opts.method = m; opts.coffee = METHODS[m].defaultCoffee; }
     } else (opts as unknown as Record<string, string>)[key] = b.dataset.v!;
     refreshRecipe(true);
-  }));
-  $$('[data-dose]').forEach((b) => b.addEventListener('click', () => {
+  }); });
+  $$('[data-dose]').forEach((b) => { b.addEventListener('click', () => {
     opts.coffee = Math.max(10, Math.min(30, opts.coffee + Number(b.dataset.dose)));
     refreshRecipe(true);
-  }));
+  }); });
   $('#tastes').addEventListener('click', (e) => {
     const b = (e.target as HTMLElement).closest<HTMLElement>('button');
     if (!b) return;
-    $$('#tastes button').forEach((x) => x.classList.toggle('active', x === b));
+    $$('#tastes button').forEach((x) => { x.classList.toggle('active', x === b); });
     const [head, ...rest] = diagnose(b.dataset.taste as Taste, brew.drawdown, recipe);
     caption(head, rest.join(' '), 'Com’è?');
     if (b.dataset.taste === 'perfect') confetti(b);
@@ -338,7 +338,7 @@ function refreshRecipe(anim = false) {
   recipe = buildRecipe(opts);
   localStorage.setItem(STORE, JSON.stringify(opts));
   const val: Record<string, string> = { ...(opts as unknown as Record<string, string>) };
-  $$('#tags .seg').forEach((seg) => $$('button', seg).forEach((b) => b.classList.toggle('active', b.dataset.v === val[seg.dataset.opt!])));
+  $$('#tags .seg').forEach((seg) => { $$('button', seg).forEach((b) => { b.classList.toggle('active', b.dataset.v === val[seg.dataset.opt!]); }); });
   $('.kasuya-only').hidden = opts.method !== 'kasuya';
   $('#dose').textContent = String(recipe.coffee);
   $('#dose-water').textContent = `${recipe.water} g acqua · ${recipe.grind.toLowerCase()}`;
@@ -388,7 +388,7 @@ function enterBrew() {
 
 function buildTimeline() {
   const tl = $('#timeline');
-  $$('.seg-p', tl).forEach((n) => n.remove());
+  $$('.seg-p', tl).forEach((n) => { n.remove(); });
   const total = recipe.finishAt + 15;
   let prev = 0;
   recipe.pours.forEach((p) => {
@@ -552,7 +552,7 @@ function upNext(label: string | null, title = '', left = 0) {
 function onStep(p: Recipe['pours'][number], idx: number) {
   caption(p.title, p.note, `${idx + 1} di ${recipe.pours.length}`);
   animate('#b-target', { scale: [1.12, 1], duration: 700, ease: 'outElastic(1, .6)' });
-  $$('#timeline .seg-p').forEach((s, i) => s.classList.toggle('current', i === idx));
+  $$('#timeline .seg-p').forEach((s, i) => { s.classList.toggle('current', i === idx); });
   beep(880, 0.12);
   navigator.vibrate?.(120);
   speak(p.title);
@@ -566,7 +566,7 @@ function showDone() {
   scene.setStage('done');
   hotspot(null);
   caption('Com’è?', dd ? `Finito a ${fmtTime(dd)}, ideale ${fmtTime(recipe.finishWindow[0])}–${fmtTime(recipe.finishWindow[1])}. Assaggia tiepido.` : 'Assaggia tiepido: si sente meglio.');
-  $$('#tastes button').forEach((b) => b.classList.remove('active'));
+  $$('#tastes button').forEach((b) => { b.classList.remove('active'); });
   if (scene.state.serverMl < 50) animate(scene.state, { serverMl: recipe.water - recipe.coffee * 2, slurryMl: 0, duration: 1500 });
   scene.state.dripAmount = 0;
   scene.state.pourAmount = 0;
@@ -594,7 +594,7 @@ function confetti(origin: HTMLElement) {
     opacity: [1, 0],
     duration: () => 1200 + Math.random() * 800,
     ease: 'outCubic',
-    onComplete: () => bits.forEach((b) => b.remove()),
+    onComplete: () => bits.forEach((b) => { b.remove(); }),
   });
 }
 
